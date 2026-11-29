@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/models/user_playlist.dart';
 import '../ui/shared/bottom_bars_gutter.dart';
 import '../ui/shared/fast_artwork_widget.dart';
+import '../ui/shared/sleeve_detail_scaffold.dart';
 import '../utils/format_utils.dart';
 import '../utils/palette_compute.dart';
 import '../services/playback_controller.dart';
@@ -58,7 +59,7 @@ class SmartPlaylistPage extends StatefulWidget {
 
 class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
   late final ScrollController _scrollController;
-  bool _isScrolled = false;
+  final ValueNotifier<bool> _isScrolledNotifier = ValueNotifier<bool>(false);
 
   static const String _kMostPlayedLimitKey =
       'smart_playlist_most_played_limit';
@@ -116,8 +117,8 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
   void _handleScroll() {
     final scrolled =
         _scrollController.hasClients && _scrollController.offset > 110;
-    if (scrolled != _isScrolled) {
-      setState(() => _isScrolled = scrolled);
+    if (scrolled != _isScrolledNotifier.value) {
+      _isScrolledNotifier.value = scrolled;
     }
   }
 
@@ -125,6 +126,7 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
   void dispose() {
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
+    _isScrolledNotifier.dispose();
     super.dispose();
   }
 
@@ -215,7 +217,6 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final leadSongId =
         displayedSongs.isNotEmpty ? displayedSongs.first.id : null;
@@ -234,49 +235,14 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
         builder: (context, snap) {
         final p = snap.data;
         final bgA = p?.primary;
-        final bgB = p?.secondary;
-        final bgC = p?.tertiary;
-
-        final top = bgA != null
-            ? Color.alphaBlend(
-                bgA.withValues(alpha: isDark ? 0.22 : 0.12),
-                cs.surface,
-              )
-            : cs.surfaceContainerLow;
-        final mid = bgB != null
-            ? Color.alphaBlend(
-                bgB.withValues(alpha: isDark ? 0.15 : 0.08),
-                cs.surface,
-              )
-            : cs.surface;
-        final accent = bgC != null
-            ? Color.alphaBlend(
-                bgC.withValues(alpha: isDark ? 0.12 : 0.06),
-                cs.surface,
-              )
-            : cs.surface;
 
         return Stack(
           children: [
             Positioned.fill(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: p != null
-                    ? DecoratedBox(
-                        key: ValueKey<int>(Object.hash(bgA, bgB)),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [top, mid, accent, cs.surface],
-                            stops: const [0.0, 0.38, 0.72, 1.0],
-                          ),
-                        ),
-                        child: const SizedBox.expand(),
-                      )
-                    : const SizedBox.expand(key: ValueKey<String>('empty_palette')),
+              child: SleeveDetailBackdrop(
+                primaryColor: p?.primary,
+                secondaryColor: p?.secondary,
+                tertiaryColor: p?.tertiary,
               ),
             ),
             StreamBuilder<int?>(
@@ -292,174 +258,86 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        SliverAppBar(
-                          pinned: true,
-                          elevation: 0,
-                          scrolledUnderElevation: 0,
-                          backgroundColor: _isScrolled
-                              ? Color.alphaBlend(
-                                  cs.surface.withValues(
-                                      alpha: isDark ? 0.92 : 0.96),
-                                  top,
-                                )
-                              : Colors.transparent,
-                          surfaceTintColor: Colors.transparent,
-                          foregroundColor: cs.onSurface,
-                          leading: widget.embeddedInHome
-                              ? IconButton(
-                                  tooltip: 'Back',
-                                  icon: const Icon(Icons.arrow_back_rounded),
-                                  onPressed: widget.onClose,
-                                )
-                              : (Navigator.canPop(context)
-                                  ? IconButton(
-                                      tooltip: 'Back',
-                                      icon:
-                                          const Icon(Icons.arrow_back_rounded),
-                                      onPressed: () => Navigator.pop(context),
-                                    )
-                                  : null),
-                          title: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 220),
-                            opacity: _isScrolled ? 1.0 : 0.0,
-                            child: Text(
-                              widget.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                            ),
-                          ),
-                          actions: [
-                            if (_isScrolled) ...[
-                              IconButton(
-                                tooltip: 'Play',
-                                icon: const Icon(Icons.play_arrow_rounded),
-                                onPressed: widget.songs.isEmpty
-                                    ? null
-                                    : widget.onPlayAll,
-                              ),
-                              IconButton(
-                                tooltip: 'Shuffle',
-                                icon: const Icon(Icons.shuffle_rounded),
-                                onPressed: widget.songs.isEmpty
-                                    ? null
-                                    : _playShuffled,
-                              ),
-                            ],
-                          ],
+                        SleeveDetailAppBar(
+                          title: widget.title,
+                          isScrolled: _isScrolledNotifier,
+                          palettePrimary: p?.primary,
+                          showBackButton: widget.embeddedInHome ||
+                              Navigator.canPop(context),
+                          onBack: widget.embeddedInHome
+                              ? widget.onClose
+                              : () => Navigator.pop(context),
+                          onPlay: displayedSongs.isEmpty ? null : _playAll,
+                          onShuffle:
+                              displayedSongs.isEmpty ? null : _playShuffled,
                         ),
                         SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
+                          child: SleeveDetailHeader(
+                            artworkSize: 164,
+                            shadowColor: bgA ?? cs.primary,
+                            artwork: Stack(
+                              fit: StackFit.expand,
                               children: [
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 320),
-                                  curve: Curves.easeOutCubic,
-                                  width: 160,
-                                  height: 160,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(24),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: (bgA ?? cs.primary).withValues(
-                                          alpha: isDark ? 0.40 : 0.20,
+                                if (displayedSongs.isNotEmpty)
+                                  FastArtworkWidget(
+                                    id: displayedSongs.first.id,
+                                    type: ArtworkType.AUDIO,
+                                    width: 164,
+                                    height: 164,
+                                    artworkFit: BoxFit.cover,
+                                    nullArtworkWidget: Container(
+                                      color: cs.surfaceContainerHighest,
+                                      child: Center(
+                                        child: Icon(
+                                          widget.icon,
+                                          color: cs.primary,
+                                          size: 64,
                                         ),
-                                        blurRadius: 28,
-                                        offset: const Offset(0, 12),
-                                        spreadRadius: -2,
                                       ),
-                                    ],
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(24),
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                         if (displayedSongs.isNotEmpty)
-                                           FastArtworkWidget(
-                                             id: displayedSongs.first.id,
-                                             type: ArtworkType.AUDIO,
-                                             width: 160,
-                                             height: 160,
-                                             artworkFit: BoxFit.cover,
-                                             nullArtworkWidget: Container(
-                                               color: cs.surfaceContainerHighest,
-                                               child: Center(
-                                                 child: Icon(
-                                                   widget.icon,
-                                                   color: cs.primary,
-                                                   size: 64,
-                                                 ),
-                                               ),
-                                             ),
-                                           )
-                                         else
-                                           Container(
-                                             color: cs.surfaceContainerHighest,
-                                             child: Center(
-                                               child: Icon(
-                                                 widget.icon,
-                                                 color: cs.primary,
-                                                 size: 64,
-                                               ),
-                                             ),
-                                           ),
-                                         if (displayedSongs.isNotEmpty)
-                                           Positioned(
-                                            right: 8,
-                                            bottom: 8,
-                                            child: Container(
-                                              width: 36,
-                                              height: 36,
-                                              decoration: BoxDecoration(
-                                                color: cs.surface
-                                                    .withValues(alpha: 0.85),
-                                                shape: BoxShape.circle,
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: Colors.black
-                                                        .withValues(
-                                                            alpha: 0.25),
-                                                    blurRadius: 6,
-                                                  ),
-                                                ],
-                                              ),
-                                              child: Icon(
-                                                widget.icon,
-                                                size: 20,
-                                                color: cs.primary,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
+                                    ),
+                                  )
+                                else
+                                  Container(
+                                    color: cs.surfaceContainerHighest,
+                                    child: Center(
+                                      child: Icon(
+                                        widget.icon,
+                                        color: cs.primary,
+                                        size: 64,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  widget.title,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .headlineSmall
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: -0.5,
-                                        color: cs.onSurface,
+                                if (displayedSongs.isNotEmpty)
+                                  Positioned(
+                                    right: 8,
+                                    bottom: 8,
+                                    child: Container(
+                                      width: 36,
+                                      height: 36,
+                                      decoration: BoxDecoration(
+                                        color: cs.surface
+                                            .withValues(alpha: 0.85),
+                                        shape: BoxShape.circle,
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.25),
+                                            blurRadius: 6,
+                                          ),
+                                        ],
                                       ),
-                                ),
-                                if (widget.description.isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
+                                      child: Icon(
+                                        widget.icon,
+                                        size: 20,
+                                        color: cs.primary,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            title: widget.title,
+                            subtitle: widget.description.isNotEmpty
+                                ? Text(
                                     widget.description,
                                     textAlign: TextAlign.center,
                                     maxLines: 2,
@@ -471,89 +349,15 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
                                           color: cs.onSurfaceVariant,
                                           fontWeight: FontWeight.w500,
                                         ),
-                                  ),
-                                ],
-                                const SizedBox(height: 10),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.secondaryContainer.withValues(
-                                      alpha: isDark ? 0.35 : 0.6,
-                                    ),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    subtitle,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelMedium
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                          color: cs.onSecondaryContainer,
-                                        ),
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: FilledButton.icon(
-                                        onPressed: displayedSongs.isEmpty
-                                            ? null
-                                            : _playAll,
-                                        icon: const Icon(
-                                            Icons.play_arrow_rounded,
-                                            size: 22),
-                                        label: const Text(
-                                          'Play All',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 15,
-                                          ),
-                                        ),
-                                        style: FilledButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 12),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: FilledButton.tonalIcon(
-                                        onPressed: displayedSongs.isEmpty
-                                            ? null
-                                            : _playShuffled,
-                                        icon: const Icon(Icons.shuffle_rounded,
-                                            size: 20),
-                                        label: const Text(
-                                          'Shuffle',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 15,
-                                          ),
-                                        ),
-                                        style: FilledButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 12),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                if (isMostPlayed) ...[
-                                  const SizedBox(height: 16),
-                                  FittedBox(
+                                  )
+                                : null,
+                            metaText: subtitle,
+                            playLabel: 'Play All',
+                            onPlay: displayedSongs.isEmpty ? null : _playAll,
+                            onShuffle:
+                                displayedSongs.isEmpty ? null : _playShuffled,
+                            extraContent: isMostPlayed
+                                ? FittedBox(
                                     fit: BoxFit.scaleDown,
                                     child: SegmentedButton<int>(
                                       segments: const [
@@ -587,10 +391,8 @@ class _SmartPlaylistPageState extends State<SmartPlaylistPage> {
                                             MaterialTapTargetSize.shrinkWrap,
                                       ),
                                     ),
-                                  ),
-                                ],
-                              ],
-                            ),
+                                  )
+                                : null,
                           ),
                         ),
                         if (displayedSongs.isEmpty)

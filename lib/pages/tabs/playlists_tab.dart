@@ -10,6 +10,8 @@ import '../../services/playback_controller.dart';
 import '../../dialogs/playlist_dialogs.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
 import '../../ui/shared/app_empty_state.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
+import '../../widgets/search/app_search_view.dart';
 
 class PlaylistsTab extends StatelessWidget {
   const PlaylistsTab({super.key});
@@ -82,7 +84,7 @@ class PlaylistsTab extends StatelessWidget {
           selectedTabIndex: selectedTabIndex,
           onNavigateTab: appState.selectTab,
           embeddedInHome: true,
-          onClose: appState.closeInlineDetail,
+          onClose: appState.popDetail,
           onOpenNowPlaying: (s) {
             if (nowPlayingRouteActive) {
               Navigator.of(context).pop();
@@ -101,6 +103,11 @@ class PlaylistsTab extends StatelessWidget {
             await controller.playFromQueue(list, initialIndex: idx);
           },
         ),
+        id: 'smart_${kind.name}',
+        title: title,
+        contextualSearchFilter: SearchFilter.tracks,
+        scopedSongs: list,
+        scopeLabel: title,
       );
     }
 
@@ -199,24 +206,20 @@ class PlaylistsTab extends StatelessWidget {
     return CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-          SliverAppBar.large(
-            title: const Text('Playlists'),
-            expandedHeight: 164,
-            backgroundColor: cs.surface.withValues(alpha: 0.90),
-            surfaceTintColor: Colors.transparent,
-            foregroundColor: cs.onSurface,
-            titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-              color: cs.onSurface,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
-            ),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.search_rounded),
-                tooltip: 'Search',
-                onPressed: () {
-                  HapticFeedback.selectionClick();
-                  appState.openSearch();
+          const SleeveTabHeader(title: 'Playlists'),
+          SleeveTabControlStrip(
+            chips: [
+              SleeveControlChip(
+                icon: Icons.add_rounded,
+                label: 'New Playlist',
+                isSelected: true,
+                onTap: () async {
+                  final pl = await promptCreatePlaylist(
+                    context,
+                    onPlaylistCreated: appState.createNewPlaylist,
+                  );
+                  if (!context.mounted) return;
+                  if (pl != null) appState.openUserPlaylistPage(context, pl);
                 },
               ),
             ],

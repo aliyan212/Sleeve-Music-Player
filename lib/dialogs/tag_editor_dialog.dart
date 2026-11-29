@@ -13,7 +13,9 @@ import 'package:permission_handler/permission_handler.dart';
 import '../services/local_audio_scanner.dart';
 import '../services/app_state_controller.dart';
 import '../ui/shared/fast_artwork_widget.dart';
+import '../utils/album_art_policy.dart';
 import '../utils/cover_art_utils.dart';
+import '../utils/filename_tag_parser.dart';
 import '../utils/tag_write_access.dart';
 
 
@@ -322,17 +324,9 @@ class _TagEditorDialogState extends State<TagEditorDialog> {
               bytes: newCover,
             ),
           );
-
-          try {
-            final parentDir = File(widget.song.data).parent;
-            if (parentDir.existsSync()) {
-              final companionCover = File('${parentDir.path}/cover.jpg');
-              await companionCover.writeAsBytes(newCover, flush: true);
-              if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-                await _scanMedia(companionCover.path);
-              }
-            }
-          } catch (_) {}
+          // Do NOT write a folder-level cover.jpg on single-song edits: in flat
+          // or untagged folders (like /Download), MediaStore would assign that
+          // cover.jpg to every other song in the directory.
         }
 
         final tag = Tag(
@@ -437,27 +431,33 @@ class _TagEditorDialogState extends State<TagEditorDialog> {
       if (expectedTrack != null && expectedTrack > 0) updatedMap['track'] = expectedTrack;
 
       final updatedSong = SongModel(updatedMap);
+      final isTrustedAlbum = AlbumArtPolicy.isTrustedAlbum(updatedSong);
+      final safeAlbumId =
+          isTrustedAlbum && (updatedSong.albumId ?? 0) > 0 ? updatedSong.albumId : null;
 
-      // Register path with scanner so artwork fallback can locate it
-      LocalAudioScanner.instance.registerSongPath(widget.song.id, widget.song.data);
-      if (widget.song.albumId != null && widget.song.albumId! > 0) {
+      // Register path and trust state with scanner so untagged/dump-folder tracks
+      // never poison shared synthetic albumIds.
+      LocalAudioScanner.instance.registerSongPath(updatedSong.id, updatedSong.data);
+      LocalAudioScanner.instance.registerSongTrust(updatedSong.id, isTrustedAlbum);
+      if (safeAlbumId != null) {
         LocalAudioScanner.instance.registerAlbumRepresentativePath(
-          widget.song.albumId!,
-          widget.song.data,
+          safeAlbumId,
+          updatedSong.data,
         );
       }
 
-      // Update in-memory artwork cache immediately
+      // Update in-memory artwork cache immediately (only propagate to ALBUM cache
+      // when the song belongs to a genuine tagged album).
       if (_removeCoverRequested) {
-        evictArtworkCache(widget.song.id);
-        if (widget.song.albumId != null && widget.song.albumId! > 0) {
-          evictArtworkCache(widget.song.albumId!);
+        evictArtworkCache(updatedSong.id, type: ArtworkType.AUDIO);
+        if (safeAlbumId != null) {
+          evictArtworkCache(safeAlbumId, type: ArtworkType.ALBUM);
         }
       } else if (_newCoverBytes != null && _newCoverBytes!.isNotEmpty) {
         updateArtworkCache(
-          widget.song.id,
+          updatedSong.id,
           _newCoverBytes,
-          albumId: widget.song.albumId,
+          albumId: safeAlbumId,
         );
       }
 
@@ -546,6 +546,37 @@ class _TagEditorDialogState extends State<TagEditorDialog> {
                     ),
                   ),
                   const Spacer(),
+                  IconButton(
+                    tooltip: 'Infer tags from filename',
+                    icon: Icon(Icons.auto_fix_high_rounded, color: cs.primary),
+                    onPressed: _isSaving
+                        ? null
+                        : () {
+                            final parsed = FilenameTagParser.parse(widget.song.data);
+                            if (!parsed.hasAny) return;
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              if (parsed.title != null && parsed.title!.isNotEmpty) {
+                                _titleController.text = parsed.title!;
+                              }
+                              if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+                                _artistController.text = parsed.artist!;
+                              }
+                              if (parsed.album != null && parsed.album!.isNotEmpty) {
+                                _albumController.text = parsed.album!;
+                              }
+                              if (parsed.trackNumber != null && parsed.trackNumber! > 0) {
+                                _trackController.text = parsed.trackNumber.toString();
+                              }
+                            });
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              const SnackBar(
+                                content: Text('Filled tags from filename'),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          },
+                  ),
                   IconButton(
                     icon: Icon(Icons.close, color: textColorTertiary),
                     onPressed: () => Navigator.pop(context),

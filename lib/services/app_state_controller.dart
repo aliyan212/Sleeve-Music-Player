@@ -20,6 +20,7 @@ import '../services/local_audio_scanner.dart';
 import 'settings_service.dart';
 import 'playback_controller.dart';
 import '../ui/shared/fast_artwork_widget.dart';
+import '../utils/album_art_policy.dart';
 import '../utils/song_sort_utils.dart';
 import 'mixins/navigation_state_mixin.dart';
 import 'mixins/playlist_management_mixin.dart';
@@ -76,6 +77,9 @@ class AppStateController extends ChangeNotifier
   final Map<String, int> _lockedDateAddedByPath = {};
   final Map<int, int> _lockedDateAddedById = {};
   bool _dateAddedPreferencesLoaded = false;
+  Timer? _lockedDateAddedPersistTimer;
+
+  static final RegExp _genreSplitRegex = RegExp(r'[/;]');
 
   List<AppTab> activeTabs = List.of(AppTab.defaultTabs);
   GenreSort genreSort = GenreSort.nameAsc;
@@ -116,7 +120,7 @@ class AppStateController extends ChangeNotifier
       return const ['Unknown Genre'];
     }
     final parts = raw
-        .split(RegExp(r'[/;]'))
+        .split(_genreSplitRegex)
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
@@ -604,9 +608,17 @@ class AppStateController extends ChangeNotifier
   }
 
   void _persistLockedDateAdded() {
-    SharedPreferences.getInstance().then((prefs) {
-      prefs.setString(_lockedDateAddedKey, jsonEncode(_lockedDateAddedByPath));
-    }).catchError((_) {});
+    // Debounce persistence so iterating over thousands of tracks in
+    // recomputeLibraryStructure() triggers ONE batched write instead of O(N^2)
+    // JSON serializations on the UI isolate.
+    _lockedDateAddedPersistTimer?.cancel();
+    _lockedDateAddedPersistTimer = Timer(const Duration(seconds: 2), () {
+      final snapshot = Map<String, int>.from(_lockedDateAddedByPath);
+      SharedPreferences.getInstance().then((prefs) async {
+        final encoded = await compute(jsonEncode, snapshot);
+        await prefs.setString(_lockedDateAddedKey, encoded);
+      }).catchError((_) {});
+    });
   }
 
   void lockSongDateAdded(String path, int id, int timestampMs) {
@@ -693,10 +705,15 @@ class AppStateController extends ChangeNotifier
         albums = await _audioQuery.queryAlbums();
       }
 
+      LocalAudioScanner.instance.setDedicatedAlbumFolders(
+        AlbumArtPolicy.computeDedicatedAlbumFolders(rawSongs),
+      );
       for (final song in rawSongs) {
+        final isTrusted = AlbumArtPolicy.isTrustedAlbum(song);
         LocalAudioScanner.instance.registerSongPath(song.id, song.data);
+        LocalAudioScanner.instance.registerSongTrust(song.id, isTrusted);
         final aId = song.albumId;
-        if (aId != null && aId > 0) {
+        if (isTrusted && aId != null && aId > 0) {
           LocalAudioScanner.instance.registerAlbumRepresentativePath(
             aId,
             song.data,
@@ -705,7 +722,10 @@ class AppStateController extends ChangeNotifier
       }
       for (final album in albums) {
         final art = album.getMap['album_art']?.toString();
-        if (art != null && art.isNotEmpty) {
+        final albumName = (album.album).trim().toLowerCase();
+        if (art != null &&
+            art.isNotEmpty &&
+            !AlbumArtPolicy.isGenericDumpFolder(albumName)) {
           LocalAudioScanner.instance.registerAlbumRepresentativePath(
             album.id,
             art,
@@ -728,17 +748,16 @@ class AppStateController extends ChangeNotifier
         ),
       );
 
+      // Sort first, then build AudioSources ONCE (eliminates duplicate startup buildPlaylist).
       _controller.songs = processedSongs;
-      _controller.libraryPlaylist = _controller.buildPlaylist(processedSongs);
-      _controller.currentPlaylist = _controller.libraryPlaylist;
-
       songs = processedSongs;
-      await _controller.applySort(_controller.sortMode);
+      await _controller.applySort(_controller.sortMode, forceBuildPlaylist: true);
+      _controller.libraryPlaylist = _controller.currentPlaylist;
 
       songs = _controller.songs;
-        recomputeAllData();
-        isLoading = false;
-    notifyListeners();
+      recomputeAllData();
+      isLoading = false;
+      notifyListeners();
     } catch (e) {
       debugPrint('Error in loadMusic: $e');
       isLoading = false;

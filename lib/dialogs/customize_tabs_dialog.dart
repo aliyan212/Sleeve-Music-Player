@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/models/app_tab.dart';
 import '../services/app_state_controller.dart';
+import '../services/settings_service.dart';
 
 Future<void> showCustomizeTabsDialog(BuildContext context) {
   HapticFeedback.mediumImpact();
@@ -236,7 +237,35 @@ class _CustomizeTabsSheetState extends State<_CustomizeTabsSheet> {
               }).toList(),
             ),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            ListenableBuilder(
+              listenable: SettingsService.instance,
+              builder: (context, _) {
+                final searchInPill = _currentTabs.contains(AppTab.search);
+                return SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Detached Search Button',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    searchInPill
+                        ? 'Search is currently pinned inside your tabs above'
+                        : 'Show a floating Search button beside the bottom bar for 1-tap access',
+                    style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+                  ),
+                  value: !searchInPill && SettingsService.instance.detachedSearchOrb,
+                  onChanged: searchInPill
+                      ? null
+                      : (v) {
+                          HapticFeedback.selectionClick();
+                          SettingsService.instance.setDetachedSearchOrb(v);
+                        },
+                );
+              },
+            ),
+
+            const SizedBox(height: 16),
             FilledButton(
               onPressed: _currentTabs.length >= 3 && _currentTabs.length <= 5
                   ? _save

@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+/// Tactile pressable wrapper that scales smoothly when pressed.
+///
+/// Lazily allocates its [AnimationController] and [Ticker] only on the first
+/// interaction, avoiding dozens of idle animation controllers when used inside
+/// scrolling lists on mid-range Helio G CPUs.
 class BouncyPressable extends StatefulWidget {
   final Widget child;
   final VoidCallback? onPressed;
@@ -33,42 +38,46 @@ class BouncyPressable extends StatefulWidget {
 
 class _BouncyPressableState extends State<BouncyPressable>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
+  AnimationController? _controller;
+  Animation<double>? _scaleAnimation;
 
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
+  AnimationController _ensureController() {
+    if (_controller != null) return _controller!;
+    final ctrl = AnimationController(
       vsync: this,
       duration: widget.duration,
       reverseDuration: widget.reverseDuration,
     );
+    _controller = ctrl;
     _scaleAnimation = Tween<double>(begin: 1.0, end: widget.scaleDown).animate(
       CurvedAnimation(
-        parent: _controller,
+        parent: ctrl,
         curve: widget.curve,
         reverseCurve: widget.reverseCurve,
       ),
     );
+    if (mounted) setState(() {});
+    return ctrl;
   }
 
   @override
   void didUpdateWidget(covariant BouncyPressable oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final ctrl = _controller;
+    if (ctrl == null) return;
+
     if (oldWidget.duration != widget.duration) {
-      _controller.duration = widget.duration;
+      ctrl.duration = widget.duration;
     }
     if (oldWidget.reverseDuration != widget.reverseDuration) {
-      _controller.reverseDuration = widget.reverseDuration;
+      ctrl.reverseDuration = widget.reverseDuration;
     }
     if (oldWidget.scaleDown != widget.scaleDown ||
         oldWidget.curve != widget.curve ||
         oldWidget.reverseCurve != widget.reverseCurve) {
-      _scaleAnimation = Tween<double>(begin: 1.0, end: widget.scaleDown)
-          .animate(
+      _scaleAnimation = Tween<double>(begin: 1.0, end: widget.scaleDown).animate(
         CurvedAnimation(
-          parent: _controller,
+          parent: ctrl,
           curve: widget.curve,
           reverseCurve: widget.reverseCurve,
         ),
@@ -78,13 +87,13 @@ class _BouncyPressableState extends State<BouncyPressable>
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   void _handleTapDown(TapDownDetails details) {
     if (widget.onPressed != null || widget.onLongPress != null) {
-      _controller.forward();
+      _ensureController().forward();
     }
   }
 
@@ -95,13 +104,13 @@ class _BouncyPressableState extends State<BouncyPressable>
       }
       widget.onPressed!();
     }
-    _controller.reverse();
+    _controller?.reverse();
   }
 
   void _handleTapCancel() {
-    _controller.reverse();
+    _controller?.reverse();
   }
-  
+
   void _handleLongPress() {
     if (widget.onLongPress != null) {
       if (widget.enableHaptic) {
@@ -109,22 +118,24 @@ class _BouncyPressableState extends State<BouncyPressable>
       }
       widget.onLongPress!();
     }
-    _controller.reverse();
+    _controller?.reverse();
   }
 
   @override
   Widget build(BuildContext context) {
+    final scaleAnim = _scaleAnimation;
     return GestureDetector(
       behavior: widget.hitTestBehavior,
       onTapDown: _handleTapDown,
       onTapUp: _handleTapUp,
       onTapCancel: _handleTapCancel,
       onLongPress: _handleLongPress,
-      child: ScaleTransition(
-        scale: _scaleAnimation,
-        child: widget.child,
-      ),
+      child: scaleAnim != null
+          ? ScaleTransition(
+              scale: scaleAnim,
+              child: widget.child,
+            )
+          : widget.child,
     );
   }
 }
-

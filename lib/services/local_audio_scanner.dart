@@ -7,6 +7,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import 'package:path/path.dart' as p;
 import 'package:hive_flutter/hive_flutter.dart';
 import '../data/services/caching_service.dart';
+import '../utils/album_art_policy.dart';
 
 class LocalScanResult {
   final List<SongModel> songs;
@@ -56,6 +57,28 @@ class LocalAudioScanner {
 
   final Map<int, String> _songPathById = {};
   final Map<int, String> _representativeSongByAlbumId = {};
+  final Map<int, bool> _songTrustedAlbumById = {};
+  final Map<String, bool> _dedicatedAlbumFolderByPath = {};
+
+  String? getSongPath(int id) => _songPathById[id];
+
+  bool isSongTrustedAlbum(int id) => _songTrustedAlbumById[id] ?? true;
+
+  void registerSongTrust(int id, bool isTrusted) {
+    _songTrustedAlbumById[id] = isTrusted;
+  }
+
+  void setDedicatedAlbumFolders(Map<String, bool> map) {
+    _dedicatedAlbumFolderByPath
+      ..clear()
+      ..addAll(map);
+  }
+
+  bool isFolderDedicatedAlbum(String folderPath) {
+    final norm = folderPath.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+    if (AlbumArtPolicy.isGenericDumpFolder(norm)) return false;
+    return _dedicatedAlbumFolderByPath[norm] ?? true;
+  }
 
   Future<void> _ensureBox() async {
     if (_boxInitialized) return;
@@ -305,6 +328,13 @@ class LocalAudioScanner {
       }
     }
 
+    // Compute dedicated album folder map so cover.jpg fallback only applies
+    // inside single-album directories, never flat dump folders like Downloads.
+    setDedicatedAlbumFolders(AlbumArtPolicy.computeDedicatedAlbumFolders(songs));
+    for (final s in songs) {
+      _songTrustedAlbumById[s.id] = AlbumArtPolicy.isTrustedAlbum(s);
+    }
+
     // Build AlbumModels
     for (final entry in albumSongsMap.entries) {
       final albumId = entry.key;
@@ -318,7 +348,9 @@ class LocalAudioScanner {
           'Unknown Artist';
       final artistId = firstSong.artistId ?? 0;
 
-      _representativeSongByAlbumId[albumId] = firstSong.data;
+      if (AlbumArtPolicy.isTrustedAlbum(firstSong)) {
+        _representativeSongByAlbumId[albumId] = firstSong.data;
+      }
 
       int minYear = 9999;
       int maxYear = 0;
@@ -423,8 +455,14 @@ class LocalAudioScanner {
       }
     } catch (_) {}
 
-    // 3. If no embedded artwork, check album folder for image files
-    if (artworkBytes == null) {
+    // 3. If no embedded artwork, check album folder for image files ONLY when
+    //    the track belongs to a trusted album inside a dedicated album folder
+    //    (never borrow cover.jpg inside flat dump folders like Download/Music).
+    final allowFolderCover =
+        (type == ArtworkType.ALBUM || isSongTrustedAlbum(id)) &&
+        isFolderDedicatedAlbum(File(filePath).parent.path);
+
+    if (artworkBytes == null && allowFolderCover) {
       try {
         final parentDir = File(filePath).parent;
         for (final coverName in coverFilenames) {

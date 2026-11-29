@@ -8,8 +8,8 @@ import '../../ui/shared/fast_artwork_widget.dart';
 import '../../ui/shared/app_action_sheet.dart';
 import '../../ui/shared/alphabetical_bubble_scroller.dart';
 import '../../ui/shared/app_empty_state.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
 import '../../utils/song_sort_utils.dart';
-import '../../widgets/search/app_search_view.dart';
 import '../../ui/shared/app_sort_bottom_sheet.dart';
 
 class AlbumArtistsTab extends StatefulWidget {
@@ -99,50 +99,10 @@ class _AlbumArtistsTabState extends State<AlbumArtistsTab> {
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              SliverAppBar.large(
-                title: Text(viewMode.label),
-                expandedHeight: 164,
-                backgroundColor: cs.surface.withValues(alpha: 0.90),
-                surfaceTintColor: Colors.transparent,
-                foregroundColor: cs.onSurface,
-                titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  color: cs.onSurface,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
-                actions: [
-                  IconButton(
-                    icon: const Icon(Icons.search_rounded),
-                    tooltip: 'Search',
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      final filter = switch (viewMode) {
-                        ArtistsViewMode.albumArtists => SearchFilter.albumArtists,
-                        ArtistsViewMode.artists => SearchFilter.artists,
-                        ArtistsViewMode.composers => SearchFilter.composers,
-                      };
-                      appState.openSearch(initialFilter: filter);
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.sort_rounded),
-                    tooltip: 'Sort ${viewMode.label.toLowerCase()}',
-                    onPressed: () {
-                      showAlbumArtistsSortBottomSheet(
-                        context,
-                        currentSort: albumArtistsSort,
-                        onSortSelected: (mode) {
-                          appState.applyAlbumArtistsSort(mode);
-                        },
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ),
+              SleeveTabHeader(title: viewMode.label),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                   child: SegmentedButton<ArtistsViewMode>(
                     segments: const [
                       ButtonSegment(
@@ -172,17 +132,22 @@ class _AlbumArtistsTabState extends State<AlbumArtistsTab> {
                   ),
                 ),
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                  child: Text(
-                    '${artists.length} ${viewMode.label.toLowerCase()} • Sort: ${sortLabel(albumArtistsSort)}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
+              SleeveTabControlStrip(
+                summaryText: '${artists.length} ${viewMode.label.toLowerCase()}',
+                chips: [
+                  SleeveControlChip(
+                    icon: Icons.sort_rounded,
+                    label: sortLabel(albumArtistsSort),
+                    onTap: () {
+                      showAlbumArtistsSortBottomSheet(
+                        context,
+                        currentSort: albumArtistsSort,
+                        onSortSelected: (mode) =>
+                            appState.applyAlbumArtistsSort(mode),
+                      );
+                    },
                   ),
-                ),
+                ],
               ),
               if (artists.isEmpty)
                 AppEmptyState.sliver(

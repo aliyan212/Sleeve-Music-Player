@@ -229,16 +229,38 @@ class AppSearchView extends StatefulWidget {
   final SearchFilter initialFilter;
   final String? initialQuery;
 
+  /// When true, anchors the search input and filter chips at the bottom of the
+  /// viewport (just above the keyboard) for effortless one-handed ergonomics.
+  final bool bottomAnchored;
+
+  /// When true, renders as an inline tab inside [MyHomePage] (no back button,
+  /// adds bottom clearance for the floating dock).
+  final bool embedded;
+
+  /// Optional contextual subset of songs (e.g. from the currently open playlist
+  /// or album) enabling a 1-tap toggle between scoped and full-library search.
+  final List<SongModel>? scopedSongs;
+  final String? scopeLabel;
+  final VoidCallback? onClose;
+
   const AppSearchView({
     super.key,
     this.initialFilter = SearchFilter.all,
     this.initialQuery,
+    this.bottomAnchored = true,
+    this.embedded = false,
+    this.scopedSongs,
+    this.scopeLabel,
+    this.onClose,
   });
 
   static Future<void> show(
     BuildContext context, {
     SearchFilter initialFilter = SearchFilter.all,
     String? initialQuery,
+    bool bottomAnchored = true,
+    List<SongModel>? scopedSongs,
+    String? scopeLabel,
   }) async {
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod('TextInput.hide');
@@ -247,6 +269,9 @@ class AppSearchView extends StatefulWidget {
         builder: (context) => AppSearchView(
           initialFilter: initialFilter,
           initialQuery: initialQuery,
+          bottomAnchored: bottomAnchored,
+          scopedSongs: scopedSongs,
+          scopeLabel: scopeLabel,
         ),
       ),
     );
@@ -264,6 +289,7 @@ class _AppSearchViewState extends State<AppSearchView> {
   final GlobalKey _searchBarKey = GlobalKey();
   late SearchFilter _selectedFilter;
   String _query = '';
+  bool _useScopedSongs = false;
   List<String> _recentSearches = [];
   Set<String> _enabledCategories = Set.from(SearchCategoryManager.defaultCategories);
 
@@ -272,6 +298,7 @@ class _AppSearchViewState extends State<AppSearchView> {
     super.initState();
     _selectedFilter = widget.initialFilter;
     _query = (widget.initialQuery ?? '').trim();
+    _useScopedSongs = widget.scopedSongs != null && widget.scopedSongs!.isNotEmpty;
     _controller = TextEditingController(text: widget.initialQuery ?? '');
     _loadRecentSearches();
     _loadCategories();
@@ -323,7 +350,11 @@ class _AppSearchViewState extends State<AppSearchView> {
 
   void _dismissSearchAndPop() {
     _unfocusAndHideKeyboard();
-    Navigator.of(context).pop();
+    if (widget.onClose != null) {
+      widget.onClose!();
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   void _recordQueryAndSave(String q) {
@@ -432,7 +463,8 @@ class _AppSearchViewState extends State<AppSearchView> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final appState = AppStateController.instance;
-    final songs = appState.songs;
+    final hasScope = widget.scopedSongs != null && widget.scopedSongs!.isNotEmpty;
+    final songs = (hasScope && _useScopedSongs) ? widget.scopedSongs! : appState.songs;
 
     final q = _query.trim().toLowerCase();
 
@@ -848,6 +880,197 @@ class _AppSearchViewState extends State<AppSearchView> {
     }
 
     final hasAnyResults = resultItems.isNotEmpty;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+
+    final searchBarWidget = Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        widget.bottomAnchored ? 4 : 8,
+        12,
+        widget.bottomAnchored
+            ? (widget.embedded && !keyboardOpen ? 168 : 10)
+            : 4,
+      ),
+      child: KeyedSubtree(
+        key: _searchBarKey,
+        child: SearchBar(
+          controller: _controller,
+          focusNode: _focusNode,
+          autoFocus: !widget.embedded,
+          onTapOutside: (_) => _unfocusAndHideKeyboard(),
+          hintText: (hasScope && _useScopedSongs && widget.scopeLabel != null)
+              ? 'Search in ${widget.scopeLabel}...'
+              : _getHintText(),
+          leading: widget.embedded
+              ? const Padding(
+                  padding: EdgeInsets.only(left: 8),
+                  child: Icon(Icons.search_rounded),
+                )
+              : IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: 'Back',
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    _dismissSearchAndPop();
+                  },
+                ),
+          trailing: [
+            if (_controller.text.isNotEmpty)
+              IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Clear',
+                onPressed: () {
+                  _controller.clear();
+                  setState(() => _query = '');
+                },
+              ),
+          ],
+          onChanged: (val) {
+            setState(() => _query = val.trim());
+          },
+          onSubmitted: (val) {
+            _recordQueryAndSave(val);
+            _unfocusAndHideKeyboard();
+          },
+        ),
+      ),
+    );
+
+    final filterChipsWidget = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Row(
+        children: [
+          if (hasScope) ...[
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilterChip(
+                selected: _useScopedSongs,
+                avatar: const Icon(Icons.playlist_play_rounded, size: 16),
+                label: Text(widget.scopeLabel ?? 'This View'),
+                onSelected: (v) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _useScopedSongs = v);
+                },
+              ),
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilterChip(
+              selected: _selectedFilter == SearchFilter.all,
+              label: const Text('All'),
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                setState(() => _selectedFilter = SearchFilter.all);
+              },
+            ),
+          ),
+          _buildFilterChip(
+            filter: SearchFilter.tracks,
+            label: 'Tracks',
+            count: trackHits.length,
+            categoryKey: 'tracks',
+          ),
+          if (!(_useScopedSongs && hasScope)) ...[
+            _buildFilterChip(
+              filter: SearchFilter.albums,
+              label: 'Albums',
+              count: albumHits.length,
+              categoryKey: 'albums',
+            ),
+            _buildFilterChip(
+              filter: SearchFilter.artists,
+              label: 'Artists',
+              count: artistHits.length,
+              categoryKey: 'artists',
+            ),
+            _buildFilterChip(
+              filter: SearchFilter.albumArtists,
+              label: 'Album Artists',
+              count: albumArtistHits.length,
+              categoryKey: 'albumArtists',
+            ),
+            _buildFilterChip(
+              filter: SearchFilter.composers,
+              label: 'Composers',
+              count: composerHits.length,
+              categoryKey: 'composers',
+            ),
+            _buildFilterChip(
+              filter: SearchFilter.genres,
+              label: 'Genres',
+              count: genreHits.length,
+              categoryKey: 'genres',
+            ),
+          ],
+          IconButton(
+            icon: const Icon(Icons.tune_rounded, size: 20),
+            tooltip: 'Customize categories',
+            onPressed: _showCategoryFilterSheet,
+          ),
+        ],
+      ),
+    );
+
+    final resultsWidget = Expanded(
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is ScrollStartNotification) _unfocusAndHideKeyboard();
+          return false;
+        },
+        child: q.isEmpty
+            ? _buildRecentSearchesView(cs)
+            : !hasAnyResults
+                ? AppEmptyState(
+                    icon: Icons.search_off_rounded,
+                    title: 'No results found',
+                    message:
+                        'We couldn’t find any matches for "$_query". Check for typos or adjust filters.',
+                  )
+                : ListView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    children: resultItems,
+                  ),
+      ),
+    );
+
+    final divider = Divider(
+      height: 1,
+      color: cs.outlineVariant.withValues(alpha: 0.28),
+    );
+
+    final bodyContent = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _handlePointerDown,
+      child: SafeArea(
+        bottom: !widget.embedded,
+        child: Column(
+          children: widget.bottomAnchored
+              ? [
+                  resultsWidget,
+                  divider,
+                  filterChipsWidget,
+                  searchBarWidget,
+                ]
+              : [
+                  searchBarWidget,
+                  filterChipsWidget,
+                  divider,
+                  resultsWidget,
+                ],
+        ),
+      ),
+    );
+
+    if (widget.embedded) {
+      return Material(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        child: bodyContent,
+      );
+    }
 
     return PopScope(
       canPop: true,
@@ -855,108 +1078,9 @@ class _AppSearchViewState extends State<AppSearchView> {
         _unfocusAndHideKeyboard();
       },
       child: Scaffold(
+        resizeToAvoidBottomInset: true,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        body: Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: _handlePointerDown,
-          child: SafeArea(
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                  child: KeyedSubtree(
-                    key: _searchBarKey,
-                    child: SearchBar(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      autoFocus: true,
-                      onTapOutside: (_) => _unfocusAndHideKeyboard(),
-                      hintText: _getHintText(),
-                      leading: IconButton(
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        tooltip: 'Back',
-                        onPressed: () {
-                          HapticFeedback.selectionClick();
-                          _dismissSearchAndPop();
-                        },
-                      ),
-                      trailing: [
-                        if (_controller.text.isNotEmpty)
-                          IconButton(
-                            icon: const Icon(Icons.close_rounded),
-                            tooltip: 'Clear',
-                            onPressed: () {
-                              _controller.clear();
-                              setState(() => _query = '');
-                            },
-                          ),
-                      ],
-                      onChanged: (val) {
-                        setState(() => _query = val.trim());
-                      },
-                      onSubmitted: (val) {
-                        _recordQueryAndSave(val);
-                        _unfocusAndHideKeyboard();
-                      },
-                    ),
-                  ),
-                ),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  child: Row(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          selected: _selectedFilter == SearchFilter.all,
-                          label: const Text('All'),
-                          onSelected: (_) {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selectedFilter = SearchFilter.all);
-                          },
-                        ),
-                      ),
-                      _buildFilterChip(filter: SearchFilter.tracks, label: 'Tracks', count: trackHits.length, categoryKey: 'tracks'),
-                      _buildFilterChip(filter: SearchFilter.albums, label: 'Albums', count: albumHits.length, categoryKey: 'albums'),
-                      _buildFilterChip(filter: SearchFilter.artists, label: 'Artists', count: artistHits.length, categoryKey: 'artists'),
-                      _buildFilterChip(filter: SearchFilter.albumArtists, label: 'Album Artists', count: albumArtistHits.length, categoryKey: 'albumArtists'),
-                      _buildFilterChip(filter: SearchFilter.composers, label: 'Composers', count: composerHits.length, categoryKey: 'composers'),
-                      _buildFilterChip(filter: SearchFilter.genres, label: 'Genres', count: genreHits.length, categoryKey: 'genres'),
-                      IconButton(
-                        icon: const Icon(Icons.tune_rounded, size: 20),
-                        tooltip: 'Customize categories',
-                        onPressed: _showCategoryFilterSheet,
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: cs.outlineVariant.withValues(alpha: 0.28)),
-                Expanded(
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: (notification) {
-                      if (notification is ScrollStartNotification) _unfocusAndHideKeyboard();
-                      return false;
-                    },
-                    child: q.isEmpty
-                        ? _buildRecentSearchesView(cs)
-                        : !hasAnyResults
-                            ? AppEmptyState(
-                                icon: Icons.search_off_rounded,
-                                title: 'No results found',
-                                message: 'We couldn’t find any matches for "$_query". Check for typos or adjust filters.',
-                              )
-                            : ListView(
-                                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                                padding: const EdgeInsets.symmetric(vertical: 8),
-                                children: resultItems,
-                              ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        body: bodyContent,
       ),
     );
   }

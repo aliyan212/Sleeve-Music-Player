@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
 import '../../data/models/album_stat.dart';
+import '../../data/models/app_tab.dart';
 import '../../data/models/genre_stat.dart';
 import '../../main.dart';
 import '../../pages/album_page.dart';
@@ -17,11 +18,32 @@ import '../../utils/song_sort_utils.dart';
 import '../../widgets/search/app_search_view.dart';
 import '../playback_controller.dart';
 
-/// Mixin managing app-wide navigation state, tabs, inline detail pages,
-/// and full-screen / dialog transitions (Now Playing, Albums, Artists, Search).
+/// Represents a single detail screen hosted inside the persistent [MyHomePage] shell.
+class DetailRouteEntry {
+  final String id;
+  final String title;
+  final Widget content;
+  final SearchFilter? contextualSearchFilter;
+  final List<SongModel>? scopedSongs;
+  final String? scopeLabel;
+
+  const DetailRouteEntry({
+    required this.id,
+    required this.title,
+    required this.content,
+    this.contextualSearchFilter,
+    this.scopedSongs,
+    this.scopeLabel,
+  });
+}
+
+/// Mixin managing app-wide navigation state, tabs, multi-level in-shell detail
+/// stack, and full-screen / dialog transitions (Now Playing, Albums, Artists, Search).
 mixin NavigationStateMixin on ChangeNotifier {
   // Dependencies satisfied by AppStateController or companion mixins:
   List<SongModel> get songs;
+  List<AppTab> get activeTabs;
+  ArtistsViewMode get artistsViewMode;
   void updateSongMetadataInPlace(SongModel updatedSong);
   void updateSongsMetadataInPlace(List<SongModel> updatedSongs);
 
@@ -32,47 +54,172 @@ mixin NavigationStateMixin on ChangeNotifier {
   DateTime? _lastNowPlayingClosedAt;
 
   bool hideBottomBars = false;
-  Widget? inlineDetailContent;
+  final List<DetailRouteEntry> _detailStack = <DetailRouteEntry>[];
+
+  List<DetailRouteEntry> get detailStack => List.unmodifiable(_detailStack);
+  bool get hasDetailPages => _detailStack.isNotEmpty;
+  int get detailDepth => _detailStack.length;
+  DetailRouteEntry? get currentDetailEntry =>
+      _detailStack.isNotEmpty ? _detailStack.last : null;
+
+  /// Backward-compatible accessor returning the top detail page in the stack.
+  Widget? get inlineDetailContent =>
+      _detailStack.isNotEmpty ? _detailStack.last.content : null;
+
+  /// Backward-compatible setter bridging legacy single-slot detail code/tests.
+  set inlineDetailContent(Widget? value) {
+    _detailStack.clear();
+    if (value != null) {
+      _detailStack.add(
+        DetailRouteEntry(
+          id: 'inline_${value.hashCode}',
+          title: '',
+          content: value,
+        ),
+      );
+    }
+  }
 
   bool isSelectionMode = false;
   final Set<int> selectedSongIds = <int>{};
 
+  /// Optional thumb-zone [SelectionActionDock] supplied by an active embedded
+  /// detail screen (e.g. `UserPlaylistPage`, `GenrePage`) so it seamlessly
+  /// replaces the floating nav pill without overlapping it.
+  final ValueNotifier<Widget?> detailSelectionDock = ValueNotifier<Widget?>(null);
 
   void selectTab(int index) {
     if (selectedTabIndex != index) {
       HapticFeedback.selectionClick();
     }
     if (isSelectionMode) exitSelectionMode();
-    if (inlineDetailContent != null) {
-      inlineDetailContent = null;
+    if (detailSelectionDock.value != null) {
+      detailSelectionDock.value = null;
+    }
+    if (_detailStack.isNotEmpty) {
+      _detailStack.clear();
     }
     selectedTabIndex = index;
     notifyListeners();
   }
 
-  void showInlineDetail(Widget detailContent) {
-    inlineDetailContent = detailContent;
+  void pushDetail(DetailRouteEntry entry) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod('TextInput.hide');
+    if (_detailStack.isNotEmpty && _detailStack.last.id == entry.id) {
+      return;
+    }
+    if (detailSelectionDock.value != null) {
+      detailSelectionDock.value = null;
+    }
+    _detailStack.add(entry);
     hideBottomBars = false;
     notifyListeners();
   }
 
-  void closeInlineDetail() {
-    if (inlineDetailContent == null) return;
+  bool popDetail() {
+    if (_detailStack.isEmpty) return false;
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod('TextInput.hide');
-    inlineDetailContent = null;
+    if (detailSelectionDock.value != null) {
+      detailSelectionDock.value = null;
+    }
+    _detailStack.removeLast();
+    notifyListeners();
+    return true;
+  }
+
+  void clearDetails() {
+    if (_detailStack.isEmpty) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (detailSelectionDock.value != null) {
+      detailSelectionDock.value = null;
+    }
+    SystemChannels.textInput.invokeMethod('TextInput.hide');
+    _detailStack.clear();
     notifyListeners();
   }
 
-  void openSearch({SearchFilter initialFilter = SearchFilter.all}) {
+  void showInlineDetail(
+    Widget detailContent, {
+    String? id,
+    String title = '',
+    SearchFilter? contextualSearchFilter,
+    List<SongModel>? scopedSongs,
+    String? scopeLabel,
+  }) {
+    pushDetail(
+      DetailRouteEntry(
+        id: id ?? 'inline_${detailContent.hashCode}',
+        title: title,
+        content: detailContent,
+        contextualSearchFilter: contextualSearchFilter,
+        scopedSongs: scopedSongs,
+        scopeLabel: scopeLabel,
+      ),
+    );
+  }
+
+  void closeInlineDetail() {
+    popDetail();
+  }
+
+  /// Opens bottom-anchored search pre-filtered to match the user's current
+  /// tab or open detail screen (e.g. searching inside an open Playlist).
+  void openContextualSearch() {
+    final topDetail = currentDetailEntry;
+    if (topDetail != null) {
+      openSearch(
+        initialFilter: topDetail.contextualSearchFilter ?? SearchFilter.all,
+        scopedSongs: topDetail.scopedSongs,
+        scopeLabel: topDetail.scopeLabel,
+        preserveDetailStack: topDetail.scopedSongs != null,
+      );
+      return;
+    }
+
+    final tabs = activeTabs;
+    final currentTab =
+        (selectedTabIndex >= 0 && selectedTabIndex < tabs.length)
+            ? tabs[selectedTabIndex]
+            : AppTab.songs;
+
+    final filter = switch (currentTab) {
+      AppTab.albums => SearchFilter.albums,
+      AppTab.artists => switch (artistsViewMode) {
+        ArtistsViewMode.albumArtists => SearchFilter.albumArtists,
+        ArtistsViewMode.artists => SearchFilter.artists,
+        ArtistsViewMode.composers => SearchFilter.composers,
+      },
+      AppTab.genres => SearchFilter.genres,
+      AppTab.songs || AppTab.playlists || AppTab.folders || AppTab.search =>
+        SearchFilter.all,
+    };
+
+    openSearch(initialFilter: filter);
+  }
+
+  void openSearch({
+    SearchFilter initialFilter = SearchFilter.all,
+    List<SongModel>? scopedSongs,
+    String? scopeLabel,
+    bool preserveDetailStack = false,
+  }) {
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod('TextInput.hide');
-    if (inlineDetailContent != null) {
-      inlineDetailContent = null;
+    if (!preserveDetailStack && _detailStack.isNotEmpty) {
+      _detailStack.clear();
+      notifyListeners();
     }
     final ctx = navigatorKey.currentContext;
     if (ctx != null) {
-      AppSearchView.show(ctx, initialFilter: initialFilter);
+      AppSearchView.show(
+        ctx,
+        initialFilter: initialFilter,
+        bottomAnchored: true,
+        scopedSongs: scopedSongs,
+        scopeLabel: scopeLabel,
+      );
     }
   }
 
@@ -300,7 +447,7 @@ mixin NavigationStateMixin on ChangeNotifier {
         .toList();
     albumSongs.sort(compareDiscAndTrack);
 
-    final isPushed = nowPlayingRouteActive || inlineDetailContent != null;
+    final isPushed = nowPlayingRouteActive;
 
     final albumPage = AlbumPage(
       player: playbackController.player,
@@ -319,7 +466,7 @@ mixin NavigationStateMixin on ChangeNotifier {
             Navigator.of(context).pop();
           }
         } else {
-          closeInlineDetail();
+          popDetail();
         }
       },
       onOpenNowPlaying: (s) {
@@ -350,7 +497,16 @@ mixin NavigationStateMixin on ChangeNotifier {
         ),
       );
     } else {
-      showInlineDetail(albumPage);
+      pushDetail(
+        DetailRouteEntry(
+          id: 'album_$targetKey',
+          title: albumTitle,
+          content: albumPage,
+          contextualSearchFilter: SearchFilter.tracks,
+          scopedSongs: albumSongs,
+          scopeLabel: albumTitle,
+        ),
+      );
     }
   }
 
@@ -438,7 +594,7 @@ mixin NavigationStateMixin on ChangeNotifier {
       albumKeyForAlbum[repId] = entry.key;
     }
 
-    final isPushed = nowPlayingRouteActive || inlineDetailContent != null;
+    final isPushed = nowPlayingRouteActive;
 
     final artistPage = ArtistPage(
       player: playbackController.player,
@@ -456,7 +612,7 @@ mixin NavigationStateMixin on ChangeNotifier {
             Navigator.of(context).pop();
           }
         } else {
-          closeInlineDetail();
+          popDetail();
         }
       },
       onOpenNowPlaying: (s) {
@@ -499,7 +655,16 @@ mixin NavigationStateMixin on ChangeNotifier {
         ),
       );
     } else {
-      showInlineDetail(artistPage);
+      pushDetail(
+        DetailRouteEntry(
+          id: 'artist_$target',
+          title: normalizedArtist,
+          content: artistPage,
+          contextualSearchFilter: SearchFilter.tracks,
+          scopedSongs: artistSongs,
+          scopeLabel: normalizedArtist,
+        ),
+      );
     }
   }
 
@@ -574,7 +739,7 @@ mixin NavigationStateMixin on ChangeNotifier {
       albumKeyForAlbum[repId] = entry.key;
     }
 
-    final isPushed = nowPlayingRouteActive || inlineDetailContent != null;
+    final isPushed = nowPlayingRouteActive;
 
     final artistPage = ArtistPage(
       player: playbackController.player,
@@ -592,7 +757,7 @@ mixin NavigationStateMixin on ChangeNotifier {
             Navigator.of(context).pop();
           }
         } else {
-          closeInlineDetail();
+          popDetail();
         }
       },
       onOpenNowPlaying: (s) {
@@ -635,12 +800,21 @@ mixin NavigationStateMixin on ChangeNotifier {
         ),
       );
     } else {
-      showInlineDetail(artistPage);
+      pushDetail(
+        DetailRouteEntry(
+          id: 'composer_$target',
+          title: normalizedComposer,
+          content: artistPage,
+          contextualSearchFilter: SearchFilter.tracks,
+          scopedSongs: composerSongs,
+          scopeLabel: normalizedComposer,
+        ),
+      );
     }
   }
 
   void openGenrePage(BuildContext context, GenreStat genre) {
-    final isPushed = nowPlayingRouteActive || inlineDetailContent != null;
+    final isPushed = nowPlayingRouteActive;
 
     final genrePage = GenrePage(
       genre: genre,
@@ -651,7 +825,7 @@ mixin NavigationStateMixin on ChangeNotifier {
             Navigator.of(context).pop();
           }
         } else {
-          closeInlineDetail();
+          popDetail();
         }
       },
       onOpenNowPlaying: (s) {
@@ -674,7 +848,14 @@ mixin NavigationStateMixin on ChangeNotifier {
         ),
       );
     } else {
-      showInlineDetail(genrePage);
+      pushDetail(
+        DetailRouteEntry(
+          id: 'genre_${genre.name.toLowerCase()}',
+          title: genre.name,
+          content: genrePage,
+          contextualSearchFilter: SearchFilter.genres,
+        ),
+      );
     }
   }
 }

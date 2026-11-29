@@ -9,9 +9,9 @@ import '../../ui/shared/app_action_sheet.dart';
 import '../../ui/shared/app_empty_state.dart';
 import '../../ui/shared/app_sort_bottom_sheet.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
 import '../../utils/format_utils.dart';
 import '../../widgets/genre_collage_artwork.dart';
-import '../../widgets/search/app_search_view.dart';
 
 class GenresTab extends StatefulWidget {
   const GenresTab({super.key});
@@ -178,53 +178,22 @@ class _GenresTabState extends State<GenresTab> {
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              SliverAppBar.large(
-                title: const Text('Genres'),
-                expandedHeight: 164,
-                backgroundColor: cs.surface.withValues(alpha: 0.90),
-                surfaceTintColor: Colors.transparent,
-                foregroundColor: cs.onSurface,
-                titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  color: cs.onSurface,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
-                actions: [
-                  IconButton(
-                    icon: const Icon(Icons.search_rounded),
-                    tooltip: 'Search',
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      appState.openSearch(initialFilter: SearchFilter.genres);
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.sort_rounded),
-                    tooltip: 'Sort genres',
-                    onPressed: () {
+              const SleeveTabHeader(title: 'Genres'),
+              SleeveTabControlStrip(
+                summaryText: '${genres.length} genres',
+                chips: [
+                  SleeveControlChip(
+                    icon: Icons.sort_rounded,
+                    label: sortLabel(genreSort),
+                    onTap: () {
                       showGenresSortBottomSheet(
                         context,
                         currentSort: genreSort,
-                        onSortSelected: (mode) {
-                          appState.applyGenreSort(mode);
-                        },
+                        onSortSelected: (mode) => appState.applyGenreSort(mode),
                       );
                     },
                   ),
-                  const SizedBox(width: 4),
                 ],
-              ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                  child: Text(
-                    '${genres.length} genres • Sort: ${sortLabel(genreSort)}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
               ),
               if (genres.isEmpty)
                 AppEmptyState.sliver(

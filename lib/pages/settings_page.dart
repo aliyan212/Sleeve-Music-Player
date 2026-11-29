@@ -5,6 +5,8 @@ import '../main.dart';
 import '../services/app_state_controller.dart';
 import '../services/settings_service.dart';
 import '../dialogs/customize_tabs_dialog.dart';
+import '../ui/shared/fast_artwork_widget.dart';
+import '../utils/album_art_policy.dart';
 import '../widgets/search/app_search_view.dart';
 import '../services/sleep_timer_service.dart';
 import 'appearance_settings_page.dart';
@@ -148,6 +150,90 @@ class SettingsPage extends StatelessWidget {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Library scan initiated.')),
               );
+            },
+          ),
+          buildListTile(
+            title: 'Repair Folder Cover Art',
+            subtitle: 'Remove stray cover.jpg files in Download/Music folders causing wrong artwork',
+            icon: Icons.cleaning_services_rounded,
+            onTap: () async {
+              final strayFiles = await AlbumArtPolicy.findStrayDumpFolderCovers(
+                AppStateController.instance.songs,
+              );
+              if (!context.mounted) return;
+              if (strayFiles.isEmpty) {
+                clearArtworkCache();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'No stray folder cover images found. Artwork cache refreshed.',
+                    ),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+                return;
+              }
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Remove stray folder covers?'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'These folder-level images in generic folders can cause untagged songs to share the wrong cover art:',
+                      ),
+                      const SizedBox(height: 10),
+                      ...strayFiles.take(6).map(
+                            (f) => Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                '• ${f.path}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                      if (strayFiles.length > 6)
+                        Text(
+                          '…and ${strayFiles.length - 6} more',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Remove & Refresh'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirm != true || !context.mounted) return;
+              int removed = 0;
+              for (final f in strayFiles) {
+                try {
+                  if (await f.exists()) {
+                    await f.delete();
+                    removed++;
+                  }
+                } catch (_) {}
+              }
+              clearArtworkCache();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Removed $removed stray folder cover${removed == 1 ? '' : 's'} and refreshed artwork cache.',
+                    ),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
             },
           ),
 

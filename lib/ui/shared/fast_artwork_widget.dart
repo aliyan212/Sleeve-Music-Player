@@ -1,20 +1,35 @@
+import 'dart:async';
 import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import '../../data/services/caching_service.dart';
 import '../../services/local_audio_scanner.dart';
 
-const int _thumbnailCacheMax = 300;
-const int _highResCacheMax = 10;
+/// Canonical artwork resolution tiers so all list tiles, mini-player, and
+/// palette computations share a single thumbnail cache entry instead of
+/// querying MediaStore at 200, 220, 300, 400, 500, and 900 separately.
+const int kThumbArtworkSize = 200;
+const int kFullArtworkSize = 720;
+
+const int _thumbnailCacheMax = 260;
+const int _highResCacheMax = 14;
+
+const MethodChannel _artworkMediaStoreChannel = MethodChannel(
+  'com.example.music_player/media_store',
+);
+
+/// Maps arbitrary caller-requested sizes into the 2 canonical tiers.
+int canonicalArtworkSize(int requestedSize) {
+  return requestedSize > 400 ? kFullArtworkSize : kThumbArtworkSize;
+}
 
 String getArtworkKey(int id, ArtworkType type, int size) =>
-    '${type.name}_${id}_$size';
+    '${type.name}_${id}_${canonicalArtworkSize(size)}';
 
 LinkedHashMap<String, Uint8List?> artworkCacheForSize(int size) {
-  return size > 400
-      ? highResCache
-      : thumbnailCache;
+  return canonicalArtworkSize(size) > 400 ? highResCache : thumbnailCache;
 }
 
 Uint8List? peekCachedArtworkBytesByKey(String key, int size) {
@@ -26,8 +41,9 @@ Uint8List? peekCachedArtworkBytesByKey(String key, int size) {
 }
 
 void storeCachedArtworkBytesByKey(String key, int size, Uint8List? bytes) {
-  final cache = artworkCacheForSize(size);
-  final maxEntries = size > 400 ? _highResCacheMax : _thumbnailCacheMax;
+  final canonical = canonicalArtworkSize(size);
+  final cache = artworkCacheForSize(canonical);
+  final maxEntries = canonical > 400 ? _highResCacheMax : _thumbnailCacheMax;
   cache.remove(key);
   cache[key] = bytes;
   while (cache.length > maxEntries) {
@@ -35,102 +51,209 @@ void storeCachedArtworkBytesByKey(String key, int size, Uint8List? bytes) {
   }
 }
 
+/// Targeted invalidation event so editing 1 track only refreshes the widgets
+/// displaying that track/album instead of rebuilding every visible tile.
+class ArtworkInvalidationEvent {
+  final bool clearAll;
+  final int? id;
+  final ArtworkType? type;
+  final int? albumId;
+
+  const ArtworkInvalidationEvent({
+    this.clearAll = false,
+    this.id,
+    this.type,
+    this.albumId,
+  });
+
+  bool affects(int widgetId, ArtworkType widgetType, int? fallbackId, ArtworkType? fallbackType) {
+    if (clearAll) return true;
+    if (id != null && widgetId == id && (type == null || widgetType == type)) {
+      return true;
+    }
+    if (albumId != null && albumId! > 0) {
+      if (widgetId == albumId && widgetType == ArtworkType.ALBUM) return true;
+      if (fallbackId == albumId && (fallbackType ?? ArtworkType.ALBUM) == ArtworkType.ALBUM) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+final StreamController<ArtworkInvalidationEvent> _artworkInvalidationController =
+    StreamController<ArtworkInvalidationEvent>.broadcast();
+
+Stream<ArtworkInvalidationEvent> get artworkInvalidationStream =>
+    _artworkInvalidationController.stream;
+
 final ValueNotifier<int> artworkRevisionNotifier = ValueNotifier<int>(0);
 
-void notifyArtworkChanged() {
+void notifyArtworkChanged([ArtworkInvalidationEvent? event]) {
   artworkRevisionNotifier.value++;
+  if (!_artworkInvalidationController.isClosed) {
+    _artworkInvalidationController.add(
+      event ?? const ArtworkInvalidationEvent(clearAll: true),
+    );
+  }
 }
 
-bool _cacheKeyMatchesId(String key, int id) {
+bool _cacheKeyMatches(String key, int id, {ArtworkType? type}) {
   final parts = key.split('_');
-  return parts.length >= 2 && parts[1] == id.toString();
+  if (parts.length < 2) return false;
+  if (parts[1] != id.toString()) return false;
+  if (type != null && parts[0] != type.name) return false;
+  return true;
 }
 
-void evictArtworkCache(int id) {
-  thumbnailCache.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
-  highResCache.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
-  _inFlightArtwork.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
-  notifyArtworkChanged();
+void evictArtworkCache(int id, {ArtworkType? type}) {
+  thumbnailCache.removeWhere((k, _) => _cacheKeyMatches(k, id, type: type));
+  highResCache.removeWhere((k, _) => _cacheKeyMatches(k, id, type: type));
+  _inFlightArtwork.removeWhere((k, _) => _cacheKeyMatches(k, id, type: type));
+  notifyArtworkChanged(ArtworkInvalidationEvent(id: id, type: type));
 }
 
 void clearArtworkCache() {
   thumbnailCache.clear();
   highResCache.clear();
   _inFlightArtwork.clear();
-  notifyArtworkChanged();
+  notifyArtworkChanged(const ArtworkInvalidationEvent(clearAll: true));
 }
 
 void updateArtworkCache(int id, Uint8List? bytes, {int? albumId}) {
-  thumbnailCache.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
-  highResCache.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
-  _inFlightArtwork.removeWhere((k, _) => _cacheKeyMatchesId(k, id));
+  thumbnailCache.removeWhere(
+    (k, _) => _cacheKeyMatches(k, id, type: ArtworkType.AUDIO),
+  );
+  highResCache.removeWhere(
+    (k, _) => _cacheKeyMatches(k, id, type: ArtworkType.AUDIO),
+  );
+  _inFlightArtwork.removeWhere(
+    (k, _) => _cacheKeyMatches(k, id, type: ArtworkType.AUDIO),
+  );
 
   if (albumId != null && albumId > 0) {
-    thumbnailCache.removeWhere((k, _) => _cacheKeyMatchesId(k, albumId));
-    highResCache.removeWhere((k, _) => _cacheKeyMatchesId(k, albumId));
-    _inFlightArtwork.removeWhere((k, _) => _cacheKeyMatchesId(k, albumId));
+    thumbnailCache.removeWhere(
+      (k, _) => _cacheKeyMatches(k, albumId, type: ArtworkType.ALBUM),
+    );
+    highResCache.removeWhere(
+      (k, _) => _cacheKeyMatches(k, albumId, type: ArtworkType.ALBUM),
+    );
+    _inFlightArtwork.removeWhere(
+      (k, _) => _cacheKeyMatches(k, albumId, type: ArtworkType.ALBUM),
+    );
   }
 
   if (bytes != null && bytes.isNotEmpty) {
-    storeCachedArtworkBytesByKey(getArtworkKey(id, ArtworkType.AUDIO, 400), 400, bytes);
-    storeCachedArtworkBytesByKey(getArtworkKey(id, ArtworkType.AUDIO, 900), 900, bytes);
+    storeCachedArtworkBytesByKey(
+      getArtworkKey(id, ArtworkType.AUDIO, kThumbArtworkSize),
+      kThumbArtworkSize,
+      bytes,
+    );
+    storeCachedArtworkBytesByKey(
+      getArtworkKey(id, ArtworkType.AUDIO, kFullArtworkSize),
+      kFullArtworkSize,
+      bytes,
+    );
     thumbnailCache['${ArtworkType.AUDIO.name}_$id'] = bytes;
     highResCache['${ArtworkType.AUDIO.name}_$id'] = bytes;
     if (albumId != null && albumId > 0) {
-      storeCachedArtworkBytesByKey(getArtworkKey(albumId, ArtworkType.ALBUM, 400), 400, bytes);
-      storeCachedArtworkBytesByKey(getArtworkKey(albumId, ArtworkType.ALBUM, 900), 900, bytes);
+      storeCachedArtworkBytesByKey(
+        getArtworkKey(albumId, ArtworkType.ALBUM, kThumbArtworkSize),
+        kThumbArtworkSize,
+        bytes,
+      );
+      storeCachedArtworkBytesByKey(
+        getArtworkKey(albumId, ArtworkType.ALBUM, kFullArtworkSize),
+        kFullArtworkSize,
+        bytes,
+      );
       thumbnailCache['${ArtworkType.ALBUM.name}_$albumId'] = bytes;
       highResCache['${ArtworkType.ALBUM.name}_$albumId'] = bytes;
     }
   }
-  notifyArtworkChanged();
+  notifyArtworkChanged(
+    ArtworkInvalidationEvent(
+      id: id,
+      type: ArtworkType.AUDIO,
+      albumId: albumId,
+    ),
+  );
 }
 
 bool hasCachedArtworkBytes(
   int id, {
   ArtworkType type = ArtworkType.AUDIO,
-  int size = 400,
+  int size = kThumbArtworkSize,
 }) {
-  return artworkCacheForSize(size).containsKey(getArtworkKey(id, type, size));
+  final canonical = canonicalArtworkSize(size);
+  return artworkCacheForSize(canonical)
+      .containsKey(getArtworkKey(id, type, canonical));
 }
 
 Uint8List? peekCachedArtworkBytes(
   int id, {
   ArtworkType type = ArtworkType.AUDIO,
-  int size = 400,
+  int size = kThumbArtworkSize,
 }) {
-  final exact = peekCachedArtworkBytesByKey(getArtworkKey(id, type, size), size);
+  final canonical = canonicalArtworkSize(size);
+  final exact = peekCachedArtworkBytesByKey(
+    getArtworkKey(id, type, canonical),
+    canonical,
+  );
   if (exact != null && exact.isNotEmpty) return exact;
 
-  // Multi-resolution fallback: if requested size is not yet cached,
-  // return any cached resolution for this id and type immediately
-  // to avoid blank frames while the target resolution is loading.
+  // Multi-resolution fallback: if requested tier isn't cached yet,
+  // immediately return the other tier so there are no blank frames.
   final legacyKey = '${type.name}_$id';
   final thumbLegacy = thumbnailCache[legacyKey];
   if (thumbLegacy != null && thumbLegacy.isNotEmpty) return thumbLegacy;
   final highLegacy = highResCache[legacyKey];
   if (highLegacy != null && highLegacy.isNotEmpty) return highLegacy;
 
-  for (final s in const [300, 200, 400, 500, 900]) {
-    if (s == size) continue;
-    final other = peekCachedArtworkBytesByKey(getArtworkKey(id, type, s), s);
-    if (other != null && other.isNotEmpty) return other;
-  }
+  final altTier = canonical == kThumbArtworkSize
+      ? kFullArtworkSize
+      : kThumbArtworkSize;
+  final other = peekCachedArtworkBytesByKey(
+    getArtworkKey(id, type, altTier),
+    altTier,
+  );
+  if (other != null && other.isNotEmpty) return other;
 
   return null;
 }
 
 final Map<String, Future<Uint8List?>> _inFlightArtwork = {};
 
+Future<Uint8List?> _extractAndroidEmbeddedArtwork(
+  String filePath,
+  int maxDimension,
+  int quality,
+) async {
+  try {
+    final result = await _artworkMediaStoreChannel.invokeMethod<Uint8List?>(
+      'extractEmbeddedArtwork',
+      {
+        'path': filePath,
+        'maxDimension': maxDimension,
+        'quality': quality,
+      },
+    );
+    return (result != null && result.isNotEmpty) ? result : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<Uint8List?> queryArtworkBytesCached(
   int id, {
   ArtworkType type = ArtworkType.AUDIO,
-  int size = 400,
+  int size = kThumbArtworkSize,
   int quality = 80,
 }) async {
-  final key = getArtworkKey(id, type, size);
-  if (artworkCacheForSize(size).containsKey(key)) {
-    return peekCachedArtworkBytesByKey(key, size);
+  final canonical = canonicalArtworkSize(size);
+  final key = getArtworkKey(id, type, canonical);
+  if (artworkCacheForSize(canonical).containsKey(key)) {
+    return peekCachedArtworkBytesByKey(key, canonical);
   }
   if (_inFlightArtwork.containsKey(key)) {
     return _inFlightArtwork[key];
@@ -139,30 +262,67 @@ Future<Uint8List?> queryArtworkBytesCached(
   final future = () async {
     Uint8List? bytes;
 
-    // On non-Android or web/desktop, query from LocalAudioScanner
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       bytes = await LocalAudioScanner.instance.getArtworkBytes(id, type: type);
     } else {
-      try {
-        bytes = await OnAudioQuery().queryArtwork(
-          id,
-          type,
-          size: size,
-          quality: quality,
-        );
-      } catch (_) {}
+      // For untagged / flat-folder tracks on Android (e.g. inside /Download),
+      // bypass MediaStore's album_id-shared thumbnail cache and read ONLY the
+      // track's own embedded artwork so sibling files in the same dump folder
+      // never contaminate each other.
+      final isUntrustedAudio =
+          type == ArtworkType.AUDIO &&
+          !LocalAudioScanner.instance.isSongTrustedAlbum(id);
 
-      // If Android MediaStore had no artwork or returned empty bytes, attempt local file tag fallback
-      if (bytes == null || bytes.isEmpty) {
-        bytes = await LocalAudioScanner.instance.getArtworkBytes(id, type: type);
+      if (isUntrustedAudio) {
+        final path = LocalAudioScanner.instance.getSongPath(id);
+        if (path != null && path.isNotEmpty) {
+          bytes = await _extractAndroidEmbeddedArtwork(path, canonical, quality);
+        }
+        // Fallback to Dart tag reader only if native channel wasn't available
+        // (e.g. during unit/widget tests or unsupported containers).
+        if (bytes == null && path != null && path.isNotEmpty) {
+          bytes = await LocalAudioScanner.instance.getArtworkBytes(
+            id,
+            type: ArtworkType.AUDIO,
+          );
+        }
+      } else {
+        try {
+          bytes = await OnAudioQuery().queryArtwork(
+            id,
+            type,
+            size: canonical,
+            quality: quality,
+          );
+        } catch (_) {}
+
+        // If Android MediaStore had no artwork, attempt direct embedded/local fallback.
+        if (bytes == null || bytes.isEmpty) {
+          final path = type == ArtworkType.AUDIO
+              ? LocalAudioScanner.instance.getSongPath(id)
+              : null;
+          if (path != null && path.isNotEmpty) {
+            bytes = await _extractAndroidEmbeddedArtwork(
+              path,
+              canonical,
+              quality,
+            );
+          }
+          if (bytes == null || bytes.isEmpty) {
+            bytes = await LocalAudioScanner.instance.getArtworkBytes(
+              id,
+              type: type,
+            );
+          }
+        }
       }
     }
 
-    storeCachedArtworkBytesByKey(key, size, bytes);
+    storeCachedArtworkBytesByKey(key, canonical, bytes);
     _inFlightArtwork.remove(key);
     return bytes;
   }();
-  
+
   _inFlightArtwork[key] = future;
   return future;
 }
@@ -179,6 +339,7 @@ class FastArtworkWidget extends StatefulWidget {
   final int quality;
   final BoxFit artworkFit;
   final bool keepOldArtwork;
+  final bool animateTransition;
 
   const FastArtworkWidget({
     super.key,
@@ -189,10 +350,11 @@ class FastArtworkWidget extends StatefulWidget {
     required this.width,
     required this.height,
     required this.nullArtworkWidget,
-    this.size = 400,
-    this.quality = 95,
+    this.size = kThumbArtworkSize,
+    this.quality = 80,
     this.artworkFit = BoxFit.cover,
     this.keepOldArtwork = true,
+    this.animateTransition = true,
   });
 
   @override
@@ -201,12 +363,17 @@ class FastArtworkWidget extends StatefulWidget {
 
 class _FastArtworkWidgetState extends State<FastArtworkWidget> {
   Uint8List? _bytes;
+  StreamSubscription<ArtworkInvalidationEvent>? _invalidationSub;
 
   @override
   void initState() {
     super.initState();
-    artworkRevisionNotifier.addListener(_onArtworkRevisionChanged);
-    _bytes = peekCachedArtworkBytes(widget.id, type: widget.type, size: widget.size);
+    _invalidationSub = artworkInvalidationStream.listen(_onInvalidated);
+    _bytes = peekCachedArtworkBytes(
+      widget.id,
+      type: widget.type,
+      size: widget.size,
+    );
     if (_bytes == null && widget.fallbackId != null && widget.fallbackId! > 0) {
       _bytes = peekCachedArtworkBytes(
         widget.fallbackId!,
@@ -219,12 +386,21 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
 
   @override
   void dispose() {
-    artworkRevisionNotifier.removeListener(_onArtworkRevisionChanged);
+    _invalidationSub?.cancel();
+    _invalidationSub = null;
     super.dispose();
   }
 
-  void _onArtworkRevisionChanged() {
+  void _onInvalidated(ArtworkInvalidationEvent event) {
     if (!mounted) return;
+    if (!event.affects(
+      widget.id,
+      widget.type,
+      widget.fallbackId,
+      widget.fallbackType,
+    )) {
+      return;
+    }
     _fetchArtwork();
   }
 
@@ -245,13 +421,19 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
 
   void _fetchArtwork() {
     final key = getArtworkKey(widget.id, widget.type, widget.size);
-    if (hasCachedArtworkBytes(widget.id, type: widget.type, size: widget.size)) {
-      final cached = peekCachedArtworkBytes(widget.id, type: widget.type, size: widget.size);
+    if (hasCachedArtworkBytes(
+      widget.id,
+      type: widget.type,
+      size: widget.size,
+    )) {
+      final cached = peekCachedArtworkBytes(
+        widget.id,
+        type: widget.type,
+        size: widget.size,
+      );
       if (cached != null && cached.isNotEmpty) {
-        if (_bytes != cached) {
-          setState(() {
-            _bytes = cached;
-          });
+        if (!identical(_bytes, cached)) {
+          setState(() => _bytes = cached);
         }
         return;
       }
@@ -264,27 +446,31 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
       quality: widget.quality,
     ).then((bytes) {
       if (!mounted) return;
+      if (getArtworkKey(widget.id, widget.type, widget.size) != key) return;
       if (bytes != null && bytes.isNotEmpty) {
-        if (getArtworkKey(widget.id, widget.type, widget.size) != key) return;
-        if (_bytes != bytes) {
-          setState(() {
-            _bytes = bytes;
-          });
+        if (!identical(_bytes, bytes)) {
+          setState(() => _bytes = bytes);
         }
         return;
       }
 
-      // If primary artwork returned no bytes, try fallback if provided
+      // If primary artwork returned no bytes, try sibling/album fallback ONLY if provided.
       if (widget.fallbackId != null && widget.fallbackId! > 0) {
         final fbType = widget.fallbackType ?? ArtworkType.ALBUM;
         final fbKey = getArtworkKey(widget.fallbackId!, fbType, widget.size);
-        if (hasCachedArtworkBytes(widget.fallbackId!, type: fbType, size: widget.size)) {
-          final fbCached = peekCachedArtworkBytes(widget.fallbackId!, type: fbType, size: widget.size);
+        if (hasCachedArtworkBytes(
+          widget.fallbackId!,
+          type: fbType,
+          size: widget.size,
+        )) {
+          final fbCached = peekCachedArtworkBytes(
+            widget.fallbackId!,
+            type: fbType,
+            size: widget.size,
+          );
           if (fbCached != null && fbCached.isNotEmpty) {
-            if (_bytes != fbCached) {
-              setState(() {
-                _bytes = fbCached;
-              });
+            if (!identical(_bytes, fbCached)) {
+              setState(() => _bytes = fbCached);
             }
             return;
           }
@@ -296,13 +482,16 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
           quality: widget.quality,
         ).then((fbBytes) {
           if (!mounted) return;
-          if (getArtworkKey(widget.fallbackId!, fbType, widget.size) != fbKey) return;
-          if (_bytes != fbBytes) {
-            setState(() {
-              _bytes = fbBytes;
-            });
+          if (getArtworkKey(widget.fallbackId!, fbType, widget.size) != fbKey) {
+            return;
+          }
+          final next = (fbBytes != null && fbBytes.isNotEmpty) ? fbBytes : null;
+          if (!identical(_bytes, next)) {
+            setState(() => _bytes = next);
           }
         });
+      } else if (_bytes != null) {
+        setState(() => _bytes = null);
       }
     });
   }
@@ -312,18 +501,22 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
     final Widget currentWidget;
     if (_bytes != null && _bytes!.isNotEmpty) {
       final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-      final targetCacheWidth = (widget.width * dpr * 1.5).round();
-      final targetCacheHeight = (widget.height * dpr * 1.5).round();
+      // Decode at exact 1.0x device pixel ratio (instead of 1.5x oversampling)
+      // to cut GPU texture upload & RAM usage by >55% on Helio G devices.
+      final targetCacheWidth = (widget.width * dpr).round();
+      final targetCacheHeight = (widget.height * dpr).round();
+      final isThumb = canonicalArtworkSize(widget.size) <= kThumbArtworkSize;
+
       currentWidget = Image.memory(
         _bytes!,
-        key: ValueKey<int>(_bytes.hashCode),
+        key: ValueKey<int>(identityHashCode(_bytes)),
         width: widget.width,
         height: widget.height,
         cacheWidth: targetCacheWidth > 0 ? targetCacheWidth : null,
         cacheHeight: targetCacheHeight > 0 ? targetCacheHeight : null,
         fit: widget.artworkFit,
         gaplessPlayback: true,
-        filterQuality: FilterQuality.high,
+        filterQuality: isThumb ? FilterQuality.low : FilterQuality.medium,
         errorBuilder: (_, _, _) => widget.nullArtworkWidget,
       );
     } else {
@@ -331,6 +524,10 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
         key: const ValueKey<String>('null_artwork'),
         child: widget.nullArtworkWidget,
       );
+    }
+
+    if (!widget.animateTransition) {
+      return currentWidget;
     }
 
     return AnimatedSwitcher(

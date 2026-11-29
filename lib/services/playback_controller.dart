@@ -1,7 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models/sort_mode.dart';
 import '../main.dart';
+import '../utils/album_art_policy.dart';
 import '../utils/song_sort_utils.dart';
 import 'app_local_store.dart';
 
@@ -310,19 +310,32 @@ class PlaybackController {
   // ── URI / media-item helpers ───────────────────────────────────────
 
   Uri songUri(SongModel song) {
-    if (!kIsWeb) {
-      final data = song.data;
-      if (data.isNotEmpty) {
-        if (data.startsWith('content:') || data.startsWith('file:')) {
-          return Uri.parse(data);
+    // On Android, resolve directly to MediaStore content URI or song.uri
+    // WITHOUT calling synchronous File.existsSync() across FUSE storage
+    // (which causes 800-3000ms startup/sort freezes on Helio G devices).
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final primary = song.uri;
+      if (primary != null && primary.isNotEmpty) {
+        if (primary.startsWith('content:') || primary.startsWith('file:')) {
+          return Uri.parse(primary);
         }
-        try {
-          final file = File(data);
-          if (file.existsSync()) {
-            return Uri.file(data);
-          }
-        } catch (_) {}
       }
+      if (song.id > 0) {
+        return Uri.parse('content://media/external/audio/media/${song.id}');
+      }
+      final data = song.data;
+      if (data.startsWith('content:') || data.startsWith('file:')) {
+        return Uri.parse(data);
+      }
+      return Uri.file(data);
+    }
+
+    final data = song.data;
+    if (data.isNotEmpty) {
+      if (data.startsWith('content:') || data.startsWith('file:')) {
+        return Uri.parse(data);
+      }
+      return Uri.file(data);
     }
     final primary = song.uri;
     if (primary != null && primary.isNotEmpty) {
@@ -330,20 +343,18 @@ class PlaybackController {
         return Uri.parse(primary);
       }
     }
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      return Uri.parse('content://media/external/audio/media/${song.id}');
-    }
-    final data = song.data;
-    if (data.startsWith('content:') || data.startsWith('file:')) {
-      return Uri.parse(data);
-    }
     return Uri.file(data);
   }
 
   MediaItem toMediaItem(SongModel song) {
     final durationMs = song.duration;
+    // Only attach MediaStore albumart URI when the song belongs to a genuine
+    // tagged album; untagged songs in /Download share a synthetic album_id
+    // that would otherwise display another track's cover on the lockscreen.
     final artUri =
-        (song.albumId != null && song.albumId! > 0)
+        (AlbumArtPolicy.isTrustedAlbum(song) &&
+                song.albumId != null &&
+                song.albumId! > 0)
             ? Uri.parse(
               'content://media/external/audio/albumart/${song.albumId}',
             )
@@ -533,10 +544,17 @@ class PlaybackController {
 
   // ── Sort ───────────────────────────────────────────────────────────
 
-  Future<void> applySort(SortMode mode) async {
-    HapticFeedback.selectionClick();
+  Future<void> applySort(
+    SortMode mode, {
+    bool forceBuildPlaylist = false,
+  }) async {
+    if (!forceBuildPlaylist) {
+      HapticFeedback.selectionClick();
+    }
     sortMode = mode;
-    if (songs.isEmpty || currentPlaylist == null) return;
+    if (songs.isEmpty || (!forceBuildPlaylist && currentPlaylist == null)) {
+      return;
+    }
     final currentId =
         (currentPlayIndex != null &&
             currentPlayIndex! >= 0 &&

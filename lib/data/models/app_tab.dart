@@ -7,7 +7,8 @@ enum AppTab {
   artists,
   genres,
   playlists,
-  folders;
+  folders,
+  search;
 
   String get label {
     switch (this) {
@@ -23,6 +24,8 @@ enum AppTab {
         return 'Playlists';
       case AppTab.folders:
         return 'Folders';
+      case AppTab.search:
+        return 'Search';
     }
   }
 
@@ -40,6 +43,8 @@ enum AppTab {
         return Icons.queue_music_outlined;
       case AppTab.folders:
         return Icons.folder_outlined;
+      case AppTab.search:
+        return Icons.search_rounded;
     }
   }
 
@@ -57,6 +62,8 @@ enum AppTab {
         return Icons.queue_music_rounded;
       case AppTab.folders:
         return Icons.folder_rounded;
+      case AppTab.search:
+        return Icons.search_rounded;
     }
   }
 

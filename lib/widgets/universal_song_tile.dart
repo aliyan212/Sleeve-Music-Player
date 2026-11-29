@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../services/settings_service.dart';
 import '../ui/shared/bouncy_pressable.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import '../ui/shared/fast_artwork_widget.dart';
+import '../utils/album_art_policy.dart';
 import '../utils/format_utils.dart';
 
 /// A unified, highly-optimized song & media item tile used across the app
@@ -177,10 +179,11 @@ class UniversalSongTile extends StatelessWidget {
     // Border radius resolution
     final resolvedRadius = borderRadius ?? BorderRadius.circular(showShadows ? 20 : 14);
 
-    // Shadows
+    // Shadows (skip expensive per-card blur shadows on non-current rows in Smooth/Ultra-Lite mode)
+    final reduceListShadows = SettingsService.instance.reduceListShadows;
     final List<BoxShadow> shadows = [];
     if (showShadows) {
-      if (!isDark) {
+      if (!isDark && (!reduceListShadows || isCurrent)) {
         shadows.add(
           BoxShadow(
             blurRadius: 10,
@@ -193,10 +196,10 @@ class UniversalSongTile extends StatelessWidget {
       if (isCurrent) {
         shadows.add(
           BoxShadow(
-            blurRadius: 18,
+            blurRadius: reduceListShadows ? 12 : 18,
             spreadRadius: -8,
-            offset: const Offset(0, 10),
-            color: cs.primary.withValues(alpha: isDark ? 0.28 : 0.18),
+            offset: const Offset(0, 8),
+            color: cs.primary.withValues(alpha: isDark ? 0.24 : 0.16),
           ),
         );
       }
@@ -207,9 +210,23 @@ class UniversalSongTile extends StatelessWidget {
     if (leading != null) {
       leadingWidget = leading!;
     } else {
+      // Cohesive sibling artwork borrowing ONLY when the song belongs to a
+      // genuine, tagged album — never for untagged songs in /Download or dump folders.
+      final safeFallbackAlbumId =
+          artworkType == ArtworkType.AUDIO &&
+                  song != null &&
+                  AlbumArtPolicy.canBorrowSiblingArtwork(song!)
+              ? song!.albumId
+              : null;
+
       Widget artwork = FastArtworkWidget(
         id: effectiveArtworkId,
         type: artworkType,
+        fallbackId: safeFallbackAlbumId,
+        fallbackType: safeFallbackAlbumId != null ? ArtworkType.ALBUM : null,
+        size: kThumbArtworkSize,
+        quality: 80,
+        animateTransition: false,
         width: artworkSize,
         height: artworkSize,
         artworkFit: BoxFit.cover,
@@ -416,11 +433,11 @@ class UniversalSongTile extends StatelessWidget {
             ? const EdgeInsets.symmetric(horizontal: 16, vertical: 8)
             : EdgeInsets.zero);
 
+    // Use DecoratedBox instead of AnimatedContainer to avoid allocating 30+
+    // idle AnimationControllers while scrolling through the song library.
     Widget tile = Padding(
       padding: effectiveMargin,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+      child: DecoratedBox(
         decoration: ShapeDecoration(
           color: resolvedBgColor,
           shape: RoundedRectangleBorder(

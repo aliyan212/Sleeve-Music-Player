@@ -32,10 +32,15 @@ android {
 
     buildTypes {
         release {
-            // Keep release builds reliable: audio_service custom notification icons are
-            // referenced by string name and can be stripped by shrinkers.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // Enable R8 code/resource shrinking for faster cold-start ART loading
+            // and smaller DEX footprint on Helio G devices; notification drawables
+            // and audio_service classes are preserved via proguard-rules.pro & keep.xml.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // Configure a signing config for release builds before distributing.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")

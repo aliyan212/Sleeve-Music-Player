@@ -2,12 +2,15 @@
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../dialogs/batch_tag_editor_dialog.dart';
 import '../services/app_state_controller.dart';
 import '../services/playback_controller.dart';
-import '../ui/shared/bottom_bars_gutter.dart';
+import '../ui/shared/floating_bottom_dock.dart';
 import '../data/models/app_tab.dart';
+import '../widgets/search/app_search_view.dart';
 import 'tabs/album_artists_tab.dart';
 import 'tabs/albums_tab.dart';
 import 'tabs/folders_tab.dart';
@@ -112,6 +115,14 @@ class _MyHomePageState extends State<MyHomePage> {
           key: PageStorageKey<String>('tab_folders'),
           child: FoldersTab(),
         );
+      case AppTab.search:
+        return const _KeepAlivePage(
+          key: PageStorageKey<String>('tab_search'),
+          child: AppSearchView(
+            bottomAnchored: true,
+            embedded: true,
+          ),
+        );
     }
   }
 
@@ -122,32 +133,145 @@ class _MyHomePageState extends State<MyHomePage> {
     }
   }
 
+  Widget _buildSelectionActionDock(BuildContext context) {
+    final selectedIds = _appState.selectedSongIds;
+    final hasSelected = selectedIds.isNotEmpty;
+    List<SongModel> getSelectedSongs() => _appState.songs
+        .where((s) => selectedIds.contains(s.id))
+        .toList(growable: false);
+
+    return SelectionActionDock(
+      onCancel: _appState.exitSelectionMode,
+      actions: [
+        SelectionDockAction(
+          icon: Icons.playlist_play_rounded,
+          label: 'Next',
+          onPressed: !hasSelected
+              ? null
+              : () {
+                  final list = getSelectedSongs();
+                  playbackController.insertAllInQueue(list);
+                  _appState.exitSelectionMode();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Playing ${list.length} track${list.length == 1 ? '' : 's'} next',
+                      ),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
+        ),
+        SelectionDockAction(
+          icon: Icons.queue_music_rounded,
+          label: 'Queue',
+          onPressed: !hasSelected
+              ? null
+              : () {
+                  final list = getSelectedSongs();
+                  playbackController.addAllToQueueEnd(list);
+                  _appState.exitSelectionMode();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Added ${list.length} track${list.length == 1 ? '' : 's'} to queue',
+                      ),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
+        ),
+        SelectionDockAction(
+          icon: Icons.playlist_add_rounded,
+          label: 'Playlist',
+          onPressed: !hasSelected
+              ? null
+              : () async {
+                  final ids = selectedIds.toList(growable: false);
+                  final didAdd = await _appState.addSongsToPlaylistFlow(context, ids);
+                  if (didAdd) _appState.exitSelectionMode();
+                },
+        ),
+        SelectionDockAction(
+          icon: Icons.tune_rounded,
+          label: 'Tags',
+          onPressed: !hasSelected
+              ? null
+              : () async {
+                  final list = getSelectedSongs();
+                  if (list.isEmpty) return;
+                  await showDialog<void>(
+                    context: context,
+                    builder: (ctx) => BatchTagEditorDialog(
+                      songs: list,
+                      onSaved: () {},
+                      onSongsUpdated: (updatedSongs) {
+                        _appState.updateSongsMetadataInPlace(updatedSongs);
+                      },
+                      runWithPlaybackSuspended: (action) =>
+                          _appState.runWithPlaybackSuspendedForBatchTagWrite(
+                            action,
+                            targetFilePaths: list.map((s) => s.data).toSet(),
+                            itemCount: list.length,
+                          ),
+                    ),
+                  );
+                  _appState.exitSelectionMode();
+                },
+        ),
+        SelectionDockAction(
+          icon: Icons.delete_outline_rounded,
+          label: 'Delete',
+          isDestructive: true,
+          onPressed: !hasSelected
+              ? null
+              : () async {
+                  await _appState.deleteSelectedSongs(context);
+                },
+        ),
+      ],
+    );
+  }
+
   Widget _animatedBottomBars() {
     return Align(
       alignment: Alignment.bottomCenter,
       heightFactor: 1.0,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 800),
-        child: AnimatedSlide(
-          offset: _appState.isSelectionMode ? const Offset(0, 1) : Offset.zero,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          child: AnimatedOpacity(
-            opacity: _appState.isSelectionMode ? 0.0 : 1.0,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOutCubic,
-            child: buildDetailBottomBars(
-              context: context,
-              player: playbackController.player,
+        child: ValueListenableBuilder<Widget?>(
+          valueListenable: _appState.detailSelectionDock,
+          builder: (context, detailDock, _) {
+            return FloatingBottomDock(
               songs: _appState.songs,
               currentIndex: playbackController.currentIndex,
               onQueueChanged: (_) {},
               onOpenNowPlaying: (song) => _appState.openNowPlaying(context, song),
               selectedTabIndex: _appState.selectedTabIndex,
-              onNavigateTab: _appState.selectTab,
+              onNavigateTab: (index) {
+                if (_appState.selectedTabIndex == index &&
+                    !_appState.hasDetailPages &&
+                    index == _appState.activeTabs.indexOf(AppTab.songs) &&
+                    _scrollController.hasClients &&
+                    _scrollController.offset > 0) {
+                  _scrollController.animateTo(
+                    0,
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOutCubic,
+                  );
+                  return;
+                }
+                _appState.selectTab(index);
+              },
               enableHero: true,
-            ),
-          ),
+              showBackOrb: _appState.hasDetailPages,
+              onBackPressed: _appState.popDetail,
+              onBackLongPressed: _appState.clearDetails,
+              onSearchPressed: _appState.openContextualSearch,
+              isSelectionMode: _appState.isSelectionMode || detailDock != null,
+              selectionDock: detailDock ?? _buildSelectionActionDock(context),
+            );
+          },
         ),
       ),
     );
@@ -156,7 +280,7 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !_appState.isSelectionMode && _appState.inlineDetailContent == null,
+      canPop: !_appState.isSelectionMode && !_appState.hasDetailPages,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         if (_appState.isSelectionMode) {
@@ -166,11 +290,9 @@ class _MyHomePageState extends State<MyHomePage> {
           _appState.exitSelectionMode();
           return;
         }
-        if (_appState.inlineDetailContent != null) {
+        if (_appState.hasDetailPages) {
           HapticFeedback.selectionClick();
-          FocusManager.instance.primaryFocus?.unfocus();
-          SystemChannels.textInput.invokeMethod('TextInput.hide');
-          _appState.closeInlineDetail();
+          _appState.popDetail();
         }
       },
       child: Scaffold(
@@ -267,8 +389,8 @@ class _MyHomePageState extends State<MyHomePage> {
                       ),
                     ),
                     PageTransitionSwitcher(
-                      reverse: _appState.inlineDetailContent == null,
-                      duration: const Duration(milliseconds: 300),
+                      reverse: !_appState.hasDetailPages,
+                      duration: const Duration(milliseconds: 280),
                       transitionBuilder: (
                         Widget child,
                         Animation<double> primaryAnimation,
@@ -282,10 +404,12 @@ class _MyHomePageState extends State<MyHomePage> {
                           child: child,
                         );
                       },
-                      child: _appState.inlineDetailContent != null
+                      child: _appState.currentDetailEntry != null
                           ? KeyedSubtree(
-                              key: ValueKey<int>(_appState.inlineDetailContent.hashCode),
-                              child: _appState.inlineDetailContent!,
+                              key: ValueKey<String>(
+                                '${_appState.currentDetailEntry!.id}_${_appState.detailDepth}',
+                              ),
+                              child: _appState.currentDetailEntry!.content,
                             )
                           : const SizedBox.shrink(key: ValueKey<String>('empty_detail')),
                     ),

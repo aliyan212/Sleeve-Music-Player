@@ -16,6 +16,7 @@ import '../main.dart';
 import '../pages/now_playing_page.dart';
 import '../pages/queue_page.dart';
 import '../services/playback_controller.dart';
+import '../services/settings_service.dart';
 import '../ui/shared/fast_artwork_widget.dart';
 import '../utils/palette_compute.dart';
 
@@ -215,7 +216,11 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
 
   Future<void> _updateArtwork(int songId, int token) async {
     try {
-      final bytes = await queryArtworkBytesCached(songId, size: 300);
+      final bytes = await queryArtworkBytesCached(
+        songId,
+        size: kThumbArtworkSize,
+        quality: 80,
+      );
       if (!mounted) return;
       if (token != _artworkToken) return;
       if (songId != widget.song.id) return;
@@ -241,7 +246,12 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
         return;
       }
 
-      final bytes = await queryArtworkBytesCached(songId, size: 220);
+      // Reuse the exact same canonical thumbnail tier already fetched for MiniPlayer!
+      final bytes = await queryArtworkBytesCached(
+        songId,
+        size: kThumbArtworkSize,
+        quality: 80,
+      );
 
       if (!mounted) return;
       if (token != _colorToken) return;
@@ -365,6 +375,76 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
     final textColor = luminance > 0.5 ? Colors.black87 : Colors.white;
     final subTextColor = luminance > 0.5 ? Colors.black54 : Colors.white70;
 
+    final reduceBlur = SettingsService.instance.reduceBlur;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final thumbCachePx = (52 * dpr).round();
+
+    final Widget miniProgressBar = RepaintBoundary(
+      child: ValueListenableBuilder<bool>(
+        valueListenable: appIsForeground,
+        builder: (context, isFg, _) {
+          Widget buildBar(Duration pos) {
+            final totalMs = widget.controller.duration?.inMilliseconds ?? 1;
+            final progress = (pos.inMilliseconds / (totalMs > 0 ? totalMs : 1))
+                .clamp(0.0, 1.0);
+            return LinearProgressIndicator(
+              value: progress,
+              minHeight: 3,
+              color: textColor.withValues(alpha: 0.9),
+              backgroundColor: Colors.transparent,
+            );
+          }
+
+          if (!isFg) {
+            return buildBar(widget.controller.position ?? Duration.zero);
+          }
+
+          return StreamBuilder<Duration>(
+            stream: widget.controller.positionStream,
+            builder: (context, snap) => buildBar(
+              snap.data ?? widget.controller.position ?? Duration.zero,
+            ),
+          );
+        },
+      ),
+    );
+
+    final Widget backdropLayer = reduceBlur
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  bgColor.withValues(alpha: isDark ? 0.94 : 0.96),
+                  bgColor.withValues(alpha: isDark ? 0.88 : 0.92),
+                ],
+              ),
+              border: Border.all(
+                color: (isDark ? Colors.white : Colors.black).withValues(
+                  alpha: isDark ? 0.08 : 0.06,
+                ),
+                width: 0.5,
+              ),
+              borderRadius: BorderRadius.circular(24),
+            ),
+          )
+        : BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    bgColor.withValues(alpha: 0.48),
+                    bgColor.withValues(alpha: 0.36),
+                  ],
+                ),
+              ),
+            ),
+          );
+
     return GestureDetector(
       onVerticalDragEnd: (details) {
         if (details.velocity.pixelsPerSecond.dy < -300) {
@@ -405,77 +485,27 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
           borderRadius: BorderRadius.circular(24),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.10 : 0.06),
-              blurRadius: 16,
+              color: Colors.black.withValues(alpha: isDark ? 0.14 : 0.08),
+              blurRadius: reduceBlur ? 10 : 16,
               offset: const Offset(0, 6),
             ),
           ],
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(24),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    bgColor.withValues(alpha: 0.40),
-                    bgColor.withValues(alpha: 0.28),
-                  ],
-                ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Static / isolated backdrop layer — never invalidated by 200ms progress ticks!
+              Positioned.fill(child: RepaintBoundary(child: backdropLayer)),
+              // Decoupled progress bar on its own repaint layer
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: miniProgressBar,
               ),
-              child: Stack(
-                children: [
-                  Positioned(
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: appIsForeground,
-                      builder: (context, isFg, _) {
-                        Widget progressBar(Duration pos) {
-                          final progress =
-                              ((pos.inMilliseconds) / (widget.controller.duration?.inMilliseconds ?? 1))
-                                  .clamp(0.0, 1.0);
-                          return Container(
-                            height: 3,
-                            decoration: const BoxDecoration(
-                              borderRadius: BorderRadius.only(
-                                bottomLeft: Radius.circular(24),
-                                bottomRight: Radius.circular(24),
-                              ),
-                            ),
-                            child: TweenAnimationBuilder<double>(
-                              tween: Tween<double>(end: progress),
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              builder: (context, value, _) {
-                                return LinearProgressIndicator(
-                                  value: value,
-                                  minHeight: 3,
-                                  color: textColor.withValues(alpha: 0.9),
-                                  backgroundColor: Colors.transparent,
-                                );
-                              },
-                            ),
-                          );
-                        }
-
-                        if (!isFg) {
-                          return progressBar(widget.controller.position ?? Duration.zero);
-                        }
-
-                        return StreamBuilder<Duration>(
-                          stream: widget.controller.positionStream,
-                          builder: (context, snap) =>
-                              progressBar(snap.data ?? widget.controller.position ?? Duration.zero),
-                        );
-                      },
-                    ),
-                  ),
-                  Row(
+              Row(
                     children: [
                       Expanded(
                         child: GestureDetector(
@@ -525,6 +555,8 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
                                                     _artworkBytes!,
                                                     width: 52,
                                                     height: 52,
+                                                    cacheWidth: thumbCachePx,
+                                                    cacheHeight: thumbCachePx,
                                                     fit: BoxFit.cover,
                                                     gaplessPlayback: true,
                                                     filterQuality: FilterQuality.low,
@@ -719,9 +751,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
                       const SizedBox(width: 6),
                     ],
                   ),
-                ],
-              ),
-            ),
+            ],
           ),
         ),
       ),

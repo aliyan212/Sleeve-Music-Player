@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/app_state_controller.dart';
+import '../../services/settings_service.dart';
 import '../../data/models/album_stat.dart';
 import '../../dialogs/batch_tag_editor_dialog.dart';
 import '../../ui/shared/fast_artwork_widget.dart';
@@ -8,8 +9,9 @@ import '../../ui/shared/app_action_sheet.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
 import '../../ui/shared/alphabetical_bubble_scroller.dart';
 import '../../ui/shared/app_empty_state.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
+import '../../utils/album_art_policy.dart';
 import '../../utils/song_sort_utils.dart';
-import '../../widgets/search/app_search_view.dart';
 import '../../ui/shared/app_sort_bottom_sheet.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
@@ -33,10 +35,11 @@ class _AlbumsTabState extends State<AlbumsTab> {
   Widget build(BuildContext context) {
     final appState = AppStateController.instance;
     return ListenableBuilder(
-      listenable: appState,
+      listenable: Listenable.merge([appState, SettingsService.instance]),
       builder: (context, _) {
         final albums = appState.cachedAlbums;
         final albumsSort = appState.albumsSort;
+        final isGrid = SettingsService.instance.albumsGridView;
 
     String sortLabel(AlbumsSort s) {
       switch (s) {
@@ -97,59 +100,148 @@ class _AlbumsTabState extends State<AlbumsTab> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-            SliverAppBar.large(
-              title: const Text('Albums'),
-              expandedHeight: 164,
-              backgroundColor: cs.surface.withValues(alpha: 0.90),
-              surfaceTintColor: Colors.transparent,
-              foregroundColor: cs.onSurface,
-              titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: cs.onSurface,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.search_rounded),
-                  tooltip: 'Search',
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    appState.openSearch(initialFilter: SearchFilter.albums);
-                  },
-                ),
-                IconButton(
-                  icon: const Icon(Icons.sort_rounded),
-                  tooltip: 'Sort albums',
-                  onPressed: () {
+            const SleeveTabHeader(title: 'Albums'),
+            SleeveTabControlStrip(
+              summaryText: '${albums.length} albums',
+              chips: [
+                SleeveControlChip(
+                  icon: Icons.sort_rounded,
+                  label: sortLabel(albumsSort),
+                  onTap: () {
                     showAlbumsSortBottomSheet(
                       context,
                       currentSort: albumsSort,
-                      onSortSelected: (mode) {
-                        appState.applyAlbumsSort(mode);
-                      },
+                      onSortSelected: (mode) => appState.applyAlbumsSort(mode),
                     );
                   },
                 ),
-                const SizedBox(width: 4),
-              ],
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                child: Text(
-                  '${albums.length} albums • Sort: ${sortLabel(albumsSort)}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
+                SleeveControlChip(
+                  icon: isGrid ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                  label: isGrid ? 'List' : 'Grid',
+                  isSelected: isGrid,
+                  onTap: () => SettingsService.instance.setAlbumsGridView(!isGrid),
                 ),
-              ),
+              ],
             ),
             if (albums.isEmpty)
               AppEmptyState.sliver(
                 icon: Icons.album_rounded,
                 title: 'No albums found',
                 message: 'Your library does not contain any albums yet.',
+              )
+            else if (isGrid)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                sliver: SliverGrid(
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 210,
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 0.78,
+                  ),
+                  delegate: SliverChildBuilderDelegate((context, i) {
+                    final album = albums[i];
+                    final albumId = album.albumId;
+                    final song = album.representativeSong;
+                    final title = album.title;
+                    final artist = album.artist;
+                    final tracks = album.trackCount;
+                    final year = album.year;
+                    final subtitle = year > 0
+                        ? '$artist • $tracks tracks • $year'
+                        : '$artist • $tracks tracks';
+
+                    return RepaintBoundary(
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: cs.surfaceContainerLow,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            side: BorderSide(
+                              color: cs.outlineVariant.withValues(alpha: 0.30),
+                            ),
+                          ),
+                        ),
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(18),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              appState.openAlbumPageFromSong(context, song);
+                            },
+                            onLongPress: () {
+                              HapticFeedback.mediumImpact();
+                              _showAlbumOptionsModal(
+                                context,
+                                appState,
+                                song,
+                                title,
+                                subtitle,
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: SizedBox.expand(
+                                        child: FastArtworkWidget(
+                                          id: song.id,
+                                          type: ArtworkType.AUDIO,
+                                          fallbackId: AlbumArtPolicy.canBorrowSiblingArtwork(song)
+                                              ? albumId
+                                              : null,
+                                          fallbackType: ArtworkType.ALBUM,
+                                          width: 170,
+                                          height: 170,
+                                          size: kThumbArtworkSize,
+                                          quality: 80,
+                                          animateTransition: false,
+                                          nullArtworkWidget: Container(
+                                            color: cs.surfaceContainerHighest,
+                                            child: Icon(
+                                              Icons.album_rounded,
+                                              size: 42,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    year > 0 ? '$artist • $year' : artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(color: cs.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }, childCount: albums.length),
+                ),
               )
             else
               SliverFixedExtentList(
@@ -209,12 +301,15 @@ class _AlbumsTabState extends State<AlbumsTab> {
                                   child: FastArtworkWidget(
                                     id: song.id,
                                     type: ArtworkType.AUDIO,
-                                    fallbackId: albumId,
+                                    fallbackId: AlbumArtPolicy.canBorrowSiblingArtwork(song)
+                                        ? albumId
+                                        : null,
                                     fallbackType: ArtworkType.ALBUM,
                                     width: 54,
                                     height: 54,
-                                    size: 500,
-                                    quality: 100,
+                                    size: kThumbArtworkSize,
+                                    quality: 80,
+                                    animateTransition: false,
                                     nullArtworkWidget: Container(
                                       width: 54,
                                       height: 54,
@@ -304,12 +399,13 @@ class _AlbumsTabState extends State<AlbumsTab> {
       child: FastArtworkWidget(
         id: song.id,
         type: ArtworkType.AUDIO,
-        fallbackId: albumId,
+        fallbackId: AlbumArtPolicy.canBorrowSiblingArtwork(song) ? albumId : null,
         fallbackType: ArtworkType.ALBUM,
         width: 48,
         height: 48,
-        size: 400,
-        quality: 100,
+        size: kThumbArtworkSize,
+        quality: 80,
+        animateTransition: false,
         nullArtworkWidget: Container(
           width: 48,
           height: 48,

@@ -7,6 +7,8 @@ import '../../ui/shared/app_action_sheet.dart';
 import '../../ui/shared/app_empty_state.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
 import '../../ui/shared/fast_artwork_widget.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
+import '../../utils/album_art_policy.dart';
 import '../../utils/format_utils.dart';
 
 class _FolderGroup {
@@ -78,12 +80,18 @@ class _FoldersTabState extends State<FoldersTab> {
   ) {
     final cs = Theme.of(context).colorScheme;
 
+    final repSong = group.representativeSong;
+    final useAlbumArt = repSong != null &&
+        !AlbumArtPolicy.isGenericDumpFolder(group.path) &&
+        AlbumArtPolicy.canBorrowSiblingArtwork(repSong);
     final headerThumbnail = ClipRRect(
       borderRadius: BorderRadius.circular(10),
-      child: group.representativeSong != null
+      child: repSong != null
           ? FastArtworkWidget(
-              id: group.representativeSong!.albumId ?? group.representativeSong!.id,
-              type: ArtworkType.ALBUM,
+              id: useAlbumArt ? (repSong.albumId ?? repSong.id) : repSong.id,
+              type: useAlbumArt ? ArtworkType.ALBUM : ArtworkType.AUDIO,
+              size: kThumbArtworkSize,
+              animateTransition: false,
               width: 48,
               height: 48,
               nullArtworkWidget: Container(
@@ -168,40 +176,16 @@ class _FoldersTabState extends State<FoldersTab> {
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            SliverAppBar.large(
-              title: const Text('Folders'),
-              expandedHeight: 164,
-              backgroundColor: cs.surface.withValues(alpha: 0.90),
-              surfaceTintColor: Colors.transparent,
-              foregroundColor: cs.onSurface,
-              titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: cs.onSurface,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.folder_special_outlined),
-                  tooltip: 'Manage Folders',
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    appState.openManageFoldersDialog(context);
-                  },
+            const SleeveTabHeader(title: 'Folders'),
+            SleeveTabControlStrip(
+              summaryText: '${groups.length} folders',
+              chips: [
+                SleeveControlChip(
+                  icon: Icons.folder_special_outlined,
+                  label: 'Manage Folders',
+                  onTap: () => appState.openManageFoldersDialog(context),
                 ),
-                const SizedBox(width: 4),
               ],
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                child: Text(
-                  '${groups.length} folders',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
             ),
             if (groups.isEmpty)
               AppEmptyState.sliver(
@@ -251,23 +235,30 @@ class _FoldersTabState extends State<FoldersTab> {
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(14),
                                   child: group.representativeSong != null
-                                      ? FastArtworkWidget(
-                                          id: group.representativeSong!.albumId ??
-                                              group.representativeSong!.id,
-                                          type: ArtworkType.ALBUM,
-                                          width: 52,
-                                          height: 52,
-                                          nullArtworkWidget: Container(
+                                      ? () {
+                                          final rep = group.representativeSong!;
+                                          final useAlbum =
+                                              !AlbumArtPolicy.isGenericDumpFolder(group.path) &&
+                                              AlbumArtPolicy.canBorrowSiblingArtwork(rep);
+                                          return FastArtworkWidget(
+                                            id: useAlbum ? (rep.albumId ?? rep.id) : rep.id,
+                                            type: useAlbum ? ArtworkType.ALBUM : ArtworkType.AUDIO,
+                                            size: kThumbArtworkSize,
+                                            animateTransition: false,
                                             width: 52,
                                             height: 52,
-                                            color: cs.surfaceContainerHighest,
-                                            child: Icon(
-                                              Icons.folder_rounded,
-                                              size: 26,
-                                              color: cs.primary,
+                                            nullArtworkWidget: Container(
+                                              width: 52,
+                                              height: 52,
+                                              color: cs.surfaceContainerHighest,
+                                              child: Icon(
+                                                Icons.folder_rounded,
+                                                size: 26,
+                                                color: cs.primary,
+                                              ),
                                             ),
-                                          ),
-                                        )
+                                          );
+                                        }()
                                       : Container(
                                           width: 52,
                                           height: 52,

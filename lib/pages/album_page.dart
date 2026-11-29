@@ -12,7 +12,10 @@ import '../dialogs/batch_tag_editor_dialog.dart';
 import '../services/app_state_controller.dart';
 import '../utils/song_sort_utils.dart';
 import '../services/playback_controller.dart';
+import '../ui/shared/app_action_sheet.dart';
 import '../ui/shared/bottom_bars_gutter.dart';
+import '../ui/shared/sleeve_detail_scaffold.dart';
+import '../utils/album_art_policy.dart';
 import '../widgets/universal_song_tile.dart';
 
 class AlbumPage extends StatefulWidget {
@@ -147,7 +150,7 @@ class AlbumPage extends StatefulWidget {
     required String currentArtist,
     required ValueChanged<List<SongModel>> onBatchUpdated,
     required ScrollController scrollController,
-    required bool isScrolled,
+    required ValueNotifier<bool> isScrolledNotifier,
   }) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -162,6 +165,98 @@ class AlbumPage extends StatefulWidget {
 
     final hasMultipleDiscs = currentSongs.map(discFromSong).toSet().length > 1;
 
+    Future<void> playAlbum() async {
+      if (currentSongs.isEmpty) return;
+      await playbackController.playFromQueue(currentSongs, initialIndex: 0);
+    }
+
+    Future<void> shuffleAlbum() async {
+      if (currentSongs.isEmpty) return;
+      final shuffled = List<SongModel>.from(currentSongs)..shuffle();
+      await playbackController.playFromQueue(shuffled, initialIndex: 0);
+    }
+
+    void showAlbumMoreSheet() {
+      final appState = AppStateController.instance;
+      showAppActionSheet<void>(
+        context: context,
+        headerTitle: currentTitle,
+        headerSubtitle: '$currentArtist • $metaText',
+        items: [
+          AppActionItem(
+            icon: Icons.playlist_play_rounded,
+            title: 'Play Next',
+            subtitle: 'Insert album tracks after current song',
+            onTap: () {
+              if (currentSongs.isNotEmpty) {
+                playbackController.insertAllInQueue(currentSongs);
+              }
+            },
+          ),
+          AppActionItem(
+            icon: Icons.queue_music_rounded,
+            title: 'Add to Queue',
+            subtitle: 'Append album tracks to queue end',
+            onTap: () {
+              if (currentSongs.isNotEmpty) {
+                playbackController.addAllToQueueEnd(currentSongs);
+              }
+            },
+          ),
+          AppActionItem(
+            icon: Icons.playlist_add_rounded,
+            title: 'Add Album to Playlist',
+            subtitle: 'Save all tracks into a playlist',
+            onTap: () {
+              if (currentSongs.isNotEmpty) {
+                appState.addSongsToPlaylistFlow(
+                  context,
+                  currentSongs.map((s) => s.id).toList(growable: false),
+                );
+              }
+            },
+          ),
+          AppActionItem(
+            icon: Icons.person_rounded,
+            title: 'Go to Artist',
+            subtitle: currentArtist,
+            onTap: () {
+              if (currentSongs.isNotEmpty) {
+                appState.openArtistPageFromSong(context, currentSongs.first);
+              }
+            },
+          ),
+          AppActionItem(
+            icon: Icons.tune_rounded,
+            title: 'Edit Album Tags',
+            subtitle: 'Batch edit metadata & cover art for all tracks',
+            onTap: () async {
+              final currentAlbumSongs = List<SongModel>.from(currentSongs);
+              if (currentAlbumSongs.isEmpty) return;
+              await showDialog<void>(
+                context: context,
+                builder: (ctx) => BatchTagEditorDialog(
+                  songs: currentAlbumSongs,
+                  onSaved: () {},
+                  onSongsUpdated: (updatedSongs) {
+                    appState.updateSongsMetadataInPlace(updatedSongs);
+                    onBatchUpdated(updatedSongs);
+                  },
+                  runWithPlaybackSuspended: (action) =>
+                      appState.runWithPlaybackSuspendedForBatchTagWrite(
+                        action,
+                        targetFilePaths:
+                            currentAlbumSongs.map((s) => s.data).toSet(),
+                        itemCount: currentAlbumSongs.length,
+                      ),
+                ),
+              );
+            },
+          ),
+        ],
+      );
+    }
+
     final content = Material(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: FutureBuilder<({Color primary, Color secondary, Color tertiary})?>(
@@ -169,49 +264,14 @@ class AlbumPage extends StatefulWidget {
         initialData: AlbumPage.albumPaletteCache[albumId],
         builder: (context, snap) {
           final p = snap.data;
-          final bgA = p?.primary;
-          final bgB = p?.secondary;
-          final bgC = p?.tertiary;
-          final top = bgA != null
-              ? Color.alphaBlend(
-                  bgA.withValues(alpha: isDark ? 0.22 : 0.12),
-                  cs.surface,
-                )
-              : cs.surface;
-          final mid = bgB != null
-              ? Color.alphaBlend(
-                  bgB.withValues(alpha: isDark ? 0.12 : 0.06),
-                  cs.surface,
-                )
-              : cs.surface;
-          final accent = bgC != null
-              ? Color.alphaBlend(
-                  bgC.withValues(alpha: isDark ? 0.08 : 0.04),
-                  cs.surface,
-                )
-              : cs.surface;
 
           return Stack(
             children: [
               Positioned.fill(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 320),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: p != null
-                      ? DecoratedBox(
-                          key: ValueKey<int>(Object.hash(bgA, bgB)),
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [top, mid, accent, cs.surface],
-                              stops: const [0.0, 0.35, 0.70, 1.0],
-                            ),
-                          ),
-                          child: const SizedBox.expand(),
-                        )
-                      : const SizedBox.expand(key: ValueKey<String>('empty_palette')),
+                child: SleeveDetailBackdrop(
+                  primaryColor: p?.primary,
+                  secondaryColor: p?.secondary,
+                  tertiaryColor: p?.tertiary,
                 ),
               ),
               StreamBuilder<int?>(
@@ -233,29 +293,9 @@ class AlbumPage extends StatefulWidget {
                         if (hasMultipleDiscs && disc != currentDisc) {
                           currentDisc = disc;
                           trackListWidgets.add(
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.album_rounded, size: 16, color: cs.primary),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Disc $disc',
-                                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                      color: cs.primary,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Divider(
-                                      color: cs.outlineVariant.withValues(alpha: 0.35),
-                                      height: 1,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            SleeveSectionHeader(
+                              title: 'Disc $disc',
+                              icon: Icons.album_rounded,
                             ),
                           );
                         }
@@ -338,253 +378,101 @@ class AlbumPage extends StatefulWidget {
                         controller: scrollController,
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
-                          SliverAppBar(
-                            pinned: true,
-                            elevation: 0,
-                            scrolledUnderElevation: 0,
-                            backgroundColor: isScrolled
-                                ? Color.alphaBlend(
-                                    cs.surface.withValues(alpha: isDark ? 0.92 : 0.96),
-                                    top,
-                                  )
-                                : Colors.transparent,
-                            surfaceTintColor: Colors.transparent,
-                            foregroundColor: cs.onSurface,
-                            leading: (embeddedInHome || Navigator.of(context).canPop())
-                                ? IconButton(
-                                    tooltip: 'Back',
-                                    icon: const Icon(Icons.arrow_back_rounded),
-                                    onPressed: onClose ?? () => Navigator.of(context).maybePop(),
-                                  )
-                                : null,
-                            title: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 220),
-                              opacity: isScrolled ? 1.0 : 0.0,
-                              child: Text(
-                                currentTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            centerTitle: false,
-                            actions: [
-                              IconButton(
-                                tooltip: 'Edit album tags',
-                                icon: const Icon(Icons.tune_rounded),
-                                onPressed: () async {
-                                  HapticFeedback.selectionClick();
-                                  final appState = AppStateController.instance;
-                                  final currentAlbumSongs = List<SongModel>.from(currentSongs);
-                                  if (currentAlbumSongs.isEmpty) return;
-                                  await showDialog<void>(
-                                    context: context,
-                                    builder: (ctx) => BatchTagEditorDialog(
-                                      songs: currentAlbumSongs,
-                                      onSaved: () {},
-                                      onSongsUpdated: (updatedSongs) {
-                                        appState.updateSongsMetadataInPlace(updatedSongs);
-                                        onBatchUpdated(updatedSongs);
-                                      },
-                                      runWithPlaybackSuspended: (action) =>
-                                          appState.runWithPlaybackSuspendedForBatchTagWrite(
-                                            action,
-                                            targetFilePaths: currentAlbumSongs
-                                                .map((s) => s.data)
-                                                .toSet(),
-                                            itemCount: currentAlbumSongs.length,
-                                          ),
-                                    ),
-                                  );
-                                },
-                              ),
-                              const SizedBox(width: 8),
-                            ],
+                          SleeveDetailAppBar(
+                            title: currentTitle,
+                            isScrolled: isScrolledNotifier,
+                            palettePrimary: p?.primary,
+                            showBackButton: embeddedInHome || Navigator.of(context).canPop(),
+                            onBack: onClose ?? () => Navigator.of(context).maybePop(),
+                            onPlay: currentSongs.isEmpty ? null : playAlbum,
+                            onShuffle: currentSongs.isEmpty ? null : shuffleAlbum,
+                            onMorePressed: showAlbumMoreSheet,
+                            moreTooltip: 'Album options',
                           ),
                           SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  AnimatedContainer(
-                                    duration: const Duration(milliseconds: 320),
-                                    curve: Curves.easeOutCubic,
-                                    width: 170,
-                                    height: 170,
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(22),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: (bgA ?? Colors.black).withValues(
-                                            alpha: isDark ? 0.42 : 0.16,
-                                          ),
-                                          blurRadius: 28,
-                                          offset: const Offset(0, 12),
-                                          spreadRadius: -2,
-                                        ),
-                                      ],
-                                    ),
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(22),
-                                      child: FastArtworkWidget(
-                                        id: currentSongs.isNotEmpty
-                                            ? currentSongs.first.id
-                                            : albumId,
-                                        type: currentSongs.isNotEmpty
-                                            ? ArtworkType.AUDIO
-                                            : ArtworkType.ALBUM,
-                                        fallbackId: albumId,
-                                        fallbackType: ArtworkType.ALBUM,
-                                        width: 170,
-                                        height: 170,
-                                        size: 800,
-                                        quality: 100,
-                                        artworkFit: BoxFit.cover,
-                                        nullArtworkWidget: Container(
-                                          width: 170,
-                                          height: 170,
-                                          decoration: BoxDecoration(
-                                            color: cs.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(22),
-                                          ),
-                                          child: Icon(
-                                            Icons.album_rounded,
-                                            color: cs.onSurfaceVariant,
-                                            size: 64,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                            child: SleeveDetailHeader(
+                              artwork: FastArtworkWidget(
+                                id: currentSongs.isNotEmpty
+                                    ? currentSongs.first.id
+                                    : albumId,
+                                type: currentSongs.isNotEmpty
+                                    ? ArtworkType.AUDIO
+                                    : ArtworkType.ALBUM,
+                                fallbackId: (currentSongs.isNotEmpty &&
+                                        AlbumArtPolicy.canBorrowSiblingArtwork(
+                                          currentSongs.first,
+                                        ))
+                                    ? albumId
+                                    : null,
+                                fallbackType: ArtworkType.ALBUM,
+                                width: 164,
+                                height: 164,
+                                size: kFullArtworkSize,
+                                quality: 90,
+                                artworkFit: BoxFit.cover,
+                                nullArtworkWidget: Container(
+                                  width: 164,
+                                  height: 164,
+                                  color: cs.surfaceContainerHighest,
+                                  child: Icon(
+                                    Icons.album_rounded,
+                                    color: cs.onSurfaceVariant,
+                                    size: 64,
                                   ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    currentTitle,
-                                    textAlign: TextAlign.center,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: -0.5,
-                                    ),
+                                ),
+                              ),
+                              artworkSize: 164,
+                              shadowColor: p?.primary,
+                              title: currentTitle,
+                              subtitle: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  if (currentSongs.isNotEmpty) {
+                                    AppStateController.instance
+                                        .openArtistPageFromSong(
+                                          context,
+                                          currentSongs.first,
+                                        );
+                                  }
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
                                   ),
-                                  const SizedBox(height: 6),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(8),
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      if (currentSongs.isNotEmpty) {
-                                        AppStateController.instance.openArtistPageFromSong(context, currentSongs.first);
-                                      }
-                                    },
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              currentArtist,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          currentArtist,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium
+                                              ?.copyWith(
                                                 color: cs.primary,
                                                 fontWeight: FontWeight.w700,
                                               ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Icon(
-                                            Icons.chevron_right_rounded,
-                                            size: 18,
-                                            color: cs.primary.withValues(alpha: 0.8),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  if (metaText.isNotEmpty) ...[
-                                    const SizedBox(height: 10),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 6,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: cs.secondaryContainer.withValues(
-                                          alpha: isDark ? 0.35 : 0.65,
-                                        ),
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: cs.outlineVariant.withValues(alpha: 0.35),
                                         ),
                                       ),
-                                      child: Text(
-                                        metaText,
-                                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                          color: cs.onSecondaryContainer.withValues(alpha: 0.95),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 18),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: FilledButton.icon(
-                                          onPressed: currentSongs.isEmpty
-                                              ? null
-                                              : () async {
-                                                  await playbackController.playFromQueue(currentSongs, initialIndex: 0);
-                                                },
-                                          icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                                          label: const Text(
-                                            'Play',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 15,
-                                            ),
-                                          ),
-                                          style: FilledButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(vertical: 12),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(16),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: FilledButton.icon(
-                                          onPressed: currentSongs.isEmpty
-                                              ? null
-                                              : () async {
-                                                  final shuffled = List<SongModel>.from(currentSongs)..shuffle();
-                                                  await playbackController.playFromQueue(shuffled, initialIndex: 0);
-                                                },
-                                          icon: const Icon(Icons.shuffle_rounded, size: 20),
-                                          label: const Text(
-                                            'Shuffle',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 15,
-                                            ),
-                                          ),
-                                          style: FilledButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(vertical: 12),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(16),
-                                            ),
-                                          ),
-                                        ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 18,
+                                        color: cs.primary.withValues(alpha: 0.8),
                                       ),
                                     ],
                                   ),
-                                ],
+                                ),
                               ),
+                              metaText: metaText,
+                              onPlay: currentSongs.isEmpty ? null : playAlbum,
+                              onShuffle: currentSongs.isEmpty ? null : shuffleAlbum,
+                              onMore: showAlbumMoreSheet,
+                              moreTooltip: 'Album options',
                             ),
                           ),
                           SliverList(
@@ -634,7 +522,7 @@ class _AlbumPageState extends State<AlbumPage> {
   late String _albumTitle;
   late String _albumArtist;
   late final ScrollController _scrollController;
-  bool _isScrolled = false;
+  final ValueNotifier<bool> _isScrolledNotifier = ValueNotifier<bool>(false);
 
   @override
   void initState() {
@@ -661,14 +549,15 @@ class _AlbumPageState extends State<AlbumPage> {
 
   void _onScroll() {
     final isScrolled = _scrollController.hasClients && _scrollController.offset > 160;
-    if (isScrolled != _isScrolled) {
-      setState(() => _isScrolled = isScrolled);
+    if (isScrolled != _isScrolledNotifier.value) {
+      _isScrolledNotifier.value = isScrolled;
     }
   }
 
   @override
   void dispose() {
     _scrollController.dispose();
+    _isScrolledNotifier.dispose();
     super.dispose();
   }
 
@@ -738,7 +627,7 @@ class _AlbumPageState extends State<AlbumPage> {
           currentArtist: _albumArtist,
           onBatchUpdated: _onBatchUpdated,
           scrollController: _scrollController,
-          isScrolled: _isScrolled,
+          isScrolledNotifier: _isScrolledNotifier,
         );
       },
     );

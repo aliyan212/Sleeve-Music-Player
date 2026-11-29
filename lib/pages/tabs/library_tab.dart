@@ -7,15 +7,13 @@ import '../../data/models/sort_mode.dart';
 
 import 'package:flutter/services.dart';
 import '../../services/playback_controller.dart';
-import '../../dialogs/batch_tag_editor_dialog.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
+import '../../ui/shared/sleeve_tab_header.dart';
 import '../../widgets/universal_song_tile.dart';
 import '../../ui/shared/alphabetical_bubble_scroller.dart';
 import '../../ui/shared/app_empty_state.dart';
 import '../../utils/song_sort_utils.dart';
-import '../../widgets/search/app_search_view.dart';
 import '../../ui/shared/app_sort_bottom_sheet.dart';
-import '../settings_page.dart';
 
 enum AppMenuAction { selectTracks, refresh, settings, about, quit }
 
@@ -40,23 +38,12 @@ class LibraryTab extends StatelessWidget {
 
   
     final cs = Theme.of(context).colorScheme;
-
-    Widget menuLabel(IconData icon, String label) {
-      return Row(
-        children: [
-          Icon(icon, size: 18, color: cs.onSurfaceVariant),
-          const SizedBox(width: 12),
-          Text(label),
-        ],
-      );
-    }
-
     final allSelected = songs.isNotEmpty && selectedSongIds.length == songs.length;
 
     return AlphabeticalBubbleScroller(
       scrollController: scrollController,
       itemCount: songs.length,
-      headerHeight: isSelectionMode ? 108.0 : 180.0,
+      headerHeight: isSelectionMode ? 112.0 : 156.0,
       itemHeight: 106.0,
       sortKey: controller.sortMode,
       isNumericSort: controller.sortMode.isNumeric,
@@ -108,285 +95,70 @@ class LibraryTab extends StatelessWidget {
       },
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        // Helps avoid transient blanking while scrubbing quickly
-        // by keeping more children alive and prefetched.
-        cacheExtent: 1200,
+        // Balanced cache extent keeps fast scrolling smooth without mounting
+        // 25+ heavy offscreen tiles on mid-range Helio G devices.
+        cacheExtent: 500,
         controller: scrollController,
         slivers: [
-            SliverAppBar.large(
+            SleeveTabHeader(
               title: isSelectionMode
-                  ? Text('${selectedSongIds.length} selected')
-                  : const Text('Library'),
-              expandedHeight: 164,
-              backgroundColor: cs.surface.withValues(alpha: 0.90),
-              surfaceTintColor: Colors.transparent,
-              centerTitle: false,
-              foregroundColor: cs.onSurface,
-              titleTextStyle: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: cs.onSurface,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-              actions: [
-                if (isSelectionMode) ...[
-                  IconButton(
-                    tooltip: allSelected ? 'Deselect all' : 'Select all',
-                    icon: Icon(
-                      allSelected
-                          ? Icons.deselect_rounded
-                          : Icons.select_all_rounded,
-                    ),
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      if (allSelected) {
-                        appState.deselectAllSongs();
-                      } else {
-                        appState.selectAllSongs(songs.map((s) => s.id));
-                      }
-                    },
-                  ),
-                  IconButton(
-                    tooltip: 'Play next',
-                    icon: const Icon(Icons.playlist_play_rounded),
-                    onPressed: selectedSongIds.isEmpty
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            final selectedSongs = appState.songs
-                                .where((s) => selectedSongIds.contains(s.id))
-                                .toList(growable: false);
-                            playbackController.insertAllInQueue(selectedSongs);
-                            appState.exitSelectionMode();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Playing ${selectedSongs.length} track${selectedSongs.length == 1 ? '' : 's'} next',
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          },
-                  ),
-                  IconButton(
-                    tooltip: 'Add to queue',
-                    icon: const Icon(Icons.queue_music_rounded),
-                    onPressed: selectedSongIds.isEmpty
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            final selectedSongs = appState.songs
-                                .where((s) => selectedSongIds.contains(s.id))
-                                .toList(growable: false);
-                            playbackController.addAllToQueueEnd(selectedSongs);
-                            appState.exitSelectionMode();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Added ${selectedSongs.length} track${selectedSongs.length == 1 ? '' : 's'} to queue',
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          },
-                  ),
-                  IconButton(
-                    tooltip: 'Add to playlist',
-                    onPressed: selectedSongIds.isEmpty
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            final ids = selectedSongIds.toList(
-                              growable: false,
-                            );
-                            final didAdd = await appState.addSongsToPlaylistFlow(context, ids);
-                            if (didAdd) appState.exitSelectionMode();
-                          },
-                    icon: const Icon(Icons.playlist_add_rounded),
-                  ),
-                  IconButton(
-                    tooltip: 'Edit tags',
-                    onPressed: selectedSongIds.isEmpty
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            final selectedSongs = appState.songs
-                                .where((s) => selectedSongIds.contains(s.id))
-                                .toList(growable: false);
-                            if (selectedSongs.isEmpty) return;
-                            await showDialog<void>(
-                              context: context,
-                              builder: (ctx) => BatchTagEditorDialog(
-                                songs: selectedSongs,
-                                onSaved: () {},
-                                onSongsUpdated: (updatedSongs) {
-                                  appState.updateSongsMetadataInPlace(updatedSongs);
-                                },
-                                runWithPlaybackSuspended: (action) =>
-                                    appState.runWithPlaybackSuspendedForBatchTagWrite(
-                                      action,
-                                      targetFilePaths: selectedSongs
-                                          .map((s) => s.data)
-                                          .toSet(),
-                                      itemCount: selectedSongs.length,
-                                    ),
-                              ),
-                            );
-                            appState.exitSelectionMode();
-                          },
-                    icon: const Icon(Icons.tune_rounded),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete',
-                    onPressed: selectedSongIds.isEmpty
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            await appState.deleteSelectedSongs(context);
-                          },
-                    icon: const Icon(Icons.delete_outline_rounded),
-                  ),
-                  IconButton(
-                    tooltip: 'Cancel',
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      appState.exitSelectionMode();
-                    },
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ] else ...[
-                  // Search "collapses" into this button when scrolled.
-                  ValueListenableBuilder<bool>(
-                    valueListenable: showSearchInAppBar,
-                    builder: (context, showSearch, _) {
-                      return AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 160),
-                        switchInCurve: Curves.easeOut,
-                        switchOutCurve: Curves.easeIn,
-                        child: showSearch
-                            ? IconButton(
-                                key: const ValueKey('search_on'),
-                                icon: const Icon(Icons.search_rounded),
-                                tooltip: 'Search',
-                                onPressed: () {
-                                  HapticFeedback.selectionClick();
-                                  appState.openSearch(initialFilter: SearchFilter.all);
-                                },
-                              )
-                            : const SizedBox.shrink(
-                                key: ValueKey('search_off'),
-                              ),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.sort_rounded),
-                    tooltip: 'Sort library',
-                    onPressed: () {
+                  ? '${selectedSongIds.length} selected'
+                  : 'Library',
+              showGlobalMenu: !isSelectionMode,
+              showSelectTracksOption: true,
+              actions: isSelectionMode
+                  ? [
+                      TextButton.icon(
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          if (allSelected) {
+                            appState.deselectAllSongs();
+                          } else {
+                            appState.selectAllSongs(songs.map((s) => s.id));
+                          }
+                        },
+                        icon: Icon(
+                          allSelected
+                              ? Icons.deselect_rounded
+                              : Icons.select_all_rounded,
+                          size: 18,
+                        ),
+                        label: Text(allSelected ? 'None' : 'All'),
+                      ),
+                    ]
+                  : null,
+            ),
+            if (!isSelectionMode)
+              SleeveTabControlStrip(
+                summaryText: '${songs.length} tracks',
+                chips: [
+                  SleeveControlChip(
+                    icon: Icons.sort_rounded,
+                    label: controller.sortMode.label,
+                    onTap: () {
                       showSongSortBottomSheet(
                         context,
                         currentSort: controller.sortMode,
-                        onSortSelected: (mode) {
-                          appState.applySort(mode);
-                        },
+                        onSortSelected: (mode) => appState.applySort(mode),
                       );
                     },
                   ),
-                  PopupMenuButton<AppMenuAction>(
-                    icon: const Icon(Icons.more_vert),
-                    onSelected: (action) {
-                      HapticFeedback.selectionClick();
-                      switch (action) {
-                        case AppMenuAction.selectTracks:
-                          appState.enterSelectionMode();
-                          break;
-                        case AppMenuAction.refresh:
-                          appState.ensureLibraryPermissionAndLoad();
-                          break;
-                        case AppMenuAction.settings:
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (context) => const SettingsPage()),
-                          );
-                          break;
-                        case AppMenuAction.about:
-                          appState.openAboutPage(context);
-                          break;
-                        case AppMenuAction.quit:
-                          appState.confirmQuit(context);
-                          break;
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      PopupMenuItem(
-                        value: AppMenuAction.selectTracks,
-                        child: menuLabel(
-                          Icons.checklist_rounded,
-                          'Select Tracks',
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: AppMenuAction.refresh,
-                        child: menuLabel(
-                          Icons.refresh_rounded,
-                          'Scan/Refresh Library',
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: AppMenuAction.settings,
-                        child: menuLabel(
-                          Icons.settings_rounded,
-                          'Settings',
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: AppMenuAction.about,
-                        child: menuLabel(Icons.info_outline_rounded, 'About'),
-                      ),
-                      PopupMenuItem(
-                        value: AppMenuAction.quit,
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.power_settings_new_rounded,
-                              size: 18,
-                              color: cs.error,
-                            ),
-                            const SizedBox(width: 12),
-                            Text('Quit', style: TextStyle(color: cs.error)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-            if (!isSelectionMode)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Focus(
-                    canRequestFocus: false,
-                    descendantsAreFocusable: false,
-                    child: GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        FocusManager.instance.primaryFocus?.unfocus();
-                        SystemChannels.textInput.invokeMethod('TextInput.hide');
-                        appState.openSearch(initialFilter: SearchFilter.all);
+                  if (songs.isNotEmpty)
+                    SleeveControlChip(
+                      icon: Icons.shuffle_rounded,
+                      label: 'Shuffle',
+                      onTap: () async {
+                        final shuffled = List.of(songs)..shuffle();
+                        await controller.playFromQueue(shuffled, initialIndex: 0);
                       },
-                      child: const AbsorbPointer(
-                        child: SearchBar(
-                          readOnly: true,
-                          hintText: 'Search tracks, albums, artists...',
-                          leading: Icon(Icons.search_rounded),
-                        ),
-                      ),
                     ),
-                  ),
-                ),
+                  if (songs.isNotEmpty)
+                    SleeveControlChip(
+                      icon: Icons.checklist_rounded,
+                      label: 'Select',
+                      onTap: () => appState.enterSelectionMode(),
+                    ),
+                ],
               ),
             if (songs.isEmpty)
               AppEmptyState.sliver(
@@ -456,28 +228,31 @@ class LibraryTab extends StatelessWidget {
                                       },
                                     )
                                   : IconButton.filledTonal(
-                                      icon: AnimatedSwitcher(
-                                        duration: const Duration(
-                                          milliseconds: 220,
-                                        ),
-                                        transitionBuilder: (child, animation) {
-                                          return ScaleTransition(
-                                            scale: CurvedAnimation(
-                                              parent: animation,
-                                              curve: Curves.easeOutBack,
-                                            ),
-                                            child: FadeTransition(
-                                              opacity: animation,
-                                              child: child,
-                                            ),
-                                          );
-                                        },
-                                        child: Icon(
-                                          icon,
-                                          key: ValueKey(icon),
-                                          size: 22,
-                                        ),
-                                      ),
+                                      icon: isCurrent
+                                          ? AnimatedSwitcher(
+                                              duration: const Duration(
+                                                milliseconds: 200,
+                                              ),
+                                              transitionBuilder:
+                                                  (child, animation) {
+                                                return ScaleTransition(
+                                                  scale: CurvedAnimation(
+                                                    parent: animation,
+                                                    curve: Curves.easeOutBack,
+                                                  ),
+                                                  child: FadeTransition(
+                                                    opacity: animation,
+                                                    child: child,
+                                                  ),
+                                                );
+                                              },
+                                              child: Icon(
+                                                icon,
+                                                key: ValueKey(icon),
+                                                size: 22,
+                                              ),
+                                            )
+                                          : Icon(icon, size: 22),
                                       tooltip: showPause ? 'Pause' : 'Play',
                                       onPressed: () async {
                                         HapticFeedback.selectionClick();

@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
+import '../../services/settings_service.dart';
 import '../../ui/shared/fast_artwork_widget.dart';
 import '../../ui/shared/snappy_artwork_scroll_physics.dart';
 
@@ -99,8 +100,8 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
         final artworkWidget = FastArtworkWidget(
           id: songId,
           type: ArtworkType.AUDIO,
-          size: 900,
-          quality: 100,
+          size: kFullArtworkSize,
+          quality: 90,
           width: side,
           height: side,
           keepOldArtwork: true,
@@ -146,6 +147,46 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
         final maxSide = math.min(constraints.maxWidth, constraints.maxHeight);
         final side = (maxSide.isFinite ? maxSide : 320.0).clamp(160.0, 380.0);
 
+        final disablePulse = SettingsService.instance.disableArtworkPulse;
+
+        final card = RepaintBoundary(
+          child: SizedBox(
+            width: side,
+            height: side,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(32),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  width: 0.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: (primaryColor ?? Colors.black).withValues(
+                      alpha: 0.45,
+                    ),
+                    blurRadius: disablePulse ? 28 : 40,
+                    spreadRadius: disablePulse ? 4 : 10,
+                    offset: const Offset(0, 14),
+                  ),
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: _buildArtworkPageView(
+                side: side,
+              ),
+            ),
+          ),
+        );
+
+        if (disablePulse) {
+          return Align(alignment: alignment, child: card);
+        }
+
         final pulse = Tween<double>(begin: 1.0, end: 1.02).animate(
           CurvedAnimation(
             parent: artworkPulseController,
@@ -157,37 +198,7 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
           alignment: alignment,
           child: ScaleTransition(
             scale: pulse,
-            child: SizedBox(
-              width: side,
-              height: side,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(32),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.15),
-                    width: 0.5,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (primaryColor ?? Colors.black).withValues(
-                        alpha: 0.5,
-                      ),
-                      blurRadius: 40,
-                      spreadRadius: 10,
-                      offset: const Offset(0, 15),
-                    ),
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.3),
-                      blurRadius: 20,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                child: _buildArtworkPageView(
-                  side: side,
-                ),
-              ),
-            ),
+            child: card,
           ),
         );
       },

@@ -12,6 +12,7 @@ import '../services/playback_controller.dart';
 import '../ui/shared/bottom_bars_gutter.dart';
 import '../ui/shared/fast_artwork_widget.dart';
 import '../ui/shared/app_action_sheet.dart';
+import '../ui/shared/sleeve_detail_scaffold.dart';
 import '../utils/format_utils.dart';
 import '../utils/palette_compute.dart';
 import '../utils/song_sort_utils.dart';
@@ -61,7 +62,7 @@ class _ArtistPageState extends State<ArtistPage> {
   static const int _paletteCacheMax = 32;
 
   late final ScrollController _scrollController;
-  bool _isScrolled = false;
+  final ValueNotifier<bool> _isScrolledNotifier = ValueNotifier<bool>(false);
   Future<({Color primary, Color secondary, Color tertiary})?>? _paletteFuture;
   int? _paletteAlbumId;
 
@@ -76,14 +77,15 @@ class _ArtistPageState extends State<ArtistPage> {
   void dispose() {
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
+    _isScrolledNotifier.dispose();
     super.dispose();
   }
 
   void _handleScroll() {
     if (!_scrollController.hasClients) return;
-    final scrolled = _scrollController.offset > 50;
-    if (scrolled != _isScrolled) {
-      setState(() => _isScrolled = scrolled);
+    final scrolled = _scrollController.offset > 140;
+    if (scrolled != _isScrolledNotifier.value) {
+      _isScrolledNotifier.value = scrolled;
     }
   }
 
@@ -400,49 +402,13 @@ class _ArtistPageState extends State<ArtistPage> {
             initialData: _paletteCache[paletteAlbumId],
             builder: (context, snap) {
             final p = snap.data;
-            final bgA = p?.primary;
-            final bgB = p?.secondary;
-            final bgC = p?.tertiary;
-            final top = bgA != null
-                ? Color.alphaBlend(
-                    bgA.withValues(alpha: isDark ? 0.22 : 0.12),
-                    cs.surface,
-                  )
-                : cs.surface;
-        final mid = bgB != null
-            ? Color.alphaBlend(
-                bgB.withValues(alpha: isDark ? 0.12 : 0.06),
-                cs.surface,
-              )
-            : cs.surface;
-        final accent = bgC != null
-            ? Color.alphaBlend(
-                bgC.withValues(alpha: isDark ? 0.08 : 0.04),
-                cs.surface,
-              )
-            : cs.surface;
-
         return Stack(
           children: [
             Positioned.fill(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: p != null
-                    ? DecoratedBox(
-                        key: ValueKey<int>(Object.hash(bgA, bgB)),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [top, mid, accent, cs.surface],
-                            stops: const [0.0, 0.35, 0.70, 1.0],
-                          ),
-                        ),
-                        child: const SizedBox.expand(),
-                      )
-                    : const SizedBox.expand(key: ValueKey<String>('empty_palette')),
+              child: SleeveDetailBackdrop(
+                primaryColor: p?.primary,
+                secondaryColor: p?.secondary,
+                tertiaryColor: p?.tertiary,
               ),
             ),
             StreamBuilder<int?>(
@@ -456,263 +422,97 @@ class _ArtistPageState extends State<ArtistPage> {
                     final isAudioPlaying =
                         playSnap.data ?? widget.player.playing;
 
+                    void showArtistMoreSheet() {
+                      showAppActionSheet<void>(
+                        context: context,
+                        headerTitle: widget.artistName,
+                        headerSubtitle:
+                            '${currentAlbums.length} ${currentAlbums.length == 1 ? 'album' : 'albums'} • $totalTracks tracks',
+                        items: [
+                          if (allSongs.isNotEmpty)
+                            AppActionItem(
+                              icon: Icons.playlist_play_rounded,
+                              title: 'Play Next',
+                              subtitle: 'Insert all tracks after current song',
+                              onTap: () =>
+                                  playbackController.insertAllInQueue(allSongs),
+                            ),
+                          if (allSongs.isNotEmpty)
+                            AppActionItem(
+                              icon: Icons.queue_music_rounded,
+                              title: 'Add to Queue',
+                              subtitle: 'Append all tracks to queue end',
+                              onTap: () =>
+                                  playbackController.addAllToQueueEnd(allSongs),
+                            ),
+                          if (allSongs.isNotEmpty)
+                            AppActionItem(
+                              icon: Icons.tune_rounded,
+                              title: 'Edit Artist Tags',
+                              subtitle: 'Batch edit metadata across all tracks',
+                              onTap: () => _openBatchEdit(context, allSongs),
+                            ),
+                        ],
+                      );
+                    }
+
                     return CustomScrollView(
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        SliverAppBar(
-                          pinned: true,
-                          elevation: 0,
-                          scrolledUnderElevation: 0,
-                          backgroundColor: _isScrolled
-                              ? Color.alphaBlend(
-                                  cs.surface.withValues(
-                                      alpha: isDark ? 0.92 : 0.96),
-                                  top,
-                                )
-                              : Colors.transparent,
-                          surfaceTintColor: Colors.transparent,
-                          foregroundColor: cs.onSurface,
-                          leading: (widget.embeddedInHome ||
-                                  Navigator.of(context).canPop())
-                              ? IconButton(
-                                  tooltip: 'Back',
-                                  icon: const Icon(Icons.arrow_back_rounded),
-                                  onPressed: widget.onClose ??
-                                      () => Navigator.of(context).maybePop(),
-                                )
-                              : null,
-                          title: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 220),
-                            opacity: _isScrolled ? 1.0 : 0.0,
-                            child: Text(
-                              widget.artistName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                            ),
-                          ),
-                          actions: [
-                            if (_isScrolled) ...[
-                              if (widget.onPlayAll != null)
-                                IconButton(
-                                  tooltip: 'Play All',
-                                  icon: const Icon(Icons.play_arrow_rounded),
-                                  onPressed: widget.onPlayAll,
-                                ),
-                              if (widget.onShuffleAll != null)
-                                IconButton(
-                                  tooltip: 'Shuffle All',
-                                  icon: const Icon(Icons.shuffle_rounded),
-                                  onPressed: widget.onShuffleAll,
-                                ),
-                            ],
-                            if (allSongs.isNotEmpty)
-                              IconButton(
-                                tooltip: 'Edit artist tags',
-                                icon: const Icon(Icons.tune_rounded),
-                                onPressed: () =>
-                                    _openBatchEdit(context, allSongs),
-                              ),
-                            const SizedBox(width: 4),
-                          ],
+                        SleeveDetailAppBar(
+                          title: widget.artistName,
+                          isScrolled: _isScrolledNotifier,
+                          palettePrimary: p?.primary,
+                          showBackButton: widget.embeddedInHome ||
+                              Navigator.of(context).canPop(),
+                          onBack: widget.onClose ??
+                              () => Navigator.of(context).maybePop(),
+                          onPlay: widget.onPlayAll,
+                          onShuffle: widget.onShuffleAll,
+                          onMorePressed:
+                              allSongs.isEmpty ? null : showArtistMoreSheet,
+                          moreTooltip: 'Artist options',
                         ),
                         SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Container(
-                                  width: 140,
-                                  height: 140,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: (bgA ?? Colors.black).withValues(
-                                          alpha: isDark ? 0.40 : 0.16,
-                                        ),
-                                        blurRadius: 28,
-                                        offset: const Offset(0, 10),
-                                        spreadRadius: -2,
-                                      ),
-                                    ],
-                                  ),
-                                  child: ClipOval(
-                                    child: FastArtworkWidget(
-                                      id: paletteAlbumId,
-                                      type: ArtworkType.ALBUM,
-                                      width: 140,
-                                      height: 140,
-                                      artworkFit: BoxFit.cover,
-                                      nullArtworkWidget: Container(
-                                        width: 140,
-                                        height: 140,
-                                        decoration: BoxDecoration(
-                                          color: cs.surfaceContainerHighest,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Icon(
-                                          Icons.person_rounded,
-                                          color: cs.onSurfaceVariant,
-                                          size: 56,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                          child: SleeveDetailHeader(
+                            artwork: FastArtworkWidget(
+                              id: paletteAlbumId,
+                              type: ArtworkType.ALBUM,
+                              width: 148,
+                              height: 148,
+                              size: kThumbArtworkSize,
+                              artworkFit: BoxFit.cover,
+                              nullArtworkWidget: Container(
+                                width: 148,
+                                height: 148,
+                                color: cs.surfaceContainerHighest,
+                                child: Icon(
+                                  Icons.person_rounded,
+                                  color: cs.onSurfaceVariant,
+                                  size: 56,
                                 ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  widget.artistName,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .headlineSmall
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: -0.5,
-                                      ),
-                                ),
-                                const SizedBox(height: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.secondaryContainer
-                                        .withValues(alpha: isDark ? 0.35 : 0.5),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: cs.outlineVariant
-                                          .withValues(alpha: 0.35),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    '${currentAlbums.length} ${currentAlbums.length == 1 ? 'album' : 'albums'} • $totalTracks tracks • ${formatPlaylistDuration(totalMs)}',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelMedium
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                          color: cs.onSecondaryContainer,
-                                        ),
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    if (widget.onPlayAll != null)
-                                      FilledButton.icon(
-                                        onPressed: () {
-                                          HapticFeedback.selectionClick();
-                                          widget.onPlayAll!();
-                                        },
-                                        icon: const Icon(
-                                            Icons.play_arrow_rounded,
-                                            size: 22),
-                                        label: const Text(
-                                          'Play All',
-                                          style: TextStyle(
-                                              fontWeight: FontWeight.w700),
-                                        ),
-                                        style: FilledButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 20,
-                                            vertical: 12,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                        ),
-                                      ),
-                                    if (widget.onPlayAll != null &&
-                                        widget.onShuffleAll != null)
-                                      const SizedBox(width: 12),
-                                    if (widget.onShuffleAll != null)
-                                      FilledButton.tonalIcon(
-                                        onPressed: () {
-                                          HapticFeedback.selectionClick();
-                                          widget.onShuffleAll!();
-                                        },
-                                        icon: const Icon(Icons.shuffle_rounded,
-                                            size: 20),
-                                        label: const Text(
-                                          'Shuffle',
-                                          style: TextStyle(
-                                              fontWeight: FontWeight.w700),
-                                        ),
-                                        style: FilledButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 18,
-                                            vertical: 12,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                        ),
-                                      ),
-                                    if (allSongs.isNotEmpty) ...[
-                                      const SizedBox(width: 10),
-                                      IconButton.filledTonal(
-                                        tooltip: 'Edit artist tags',
-                                        icon: const Icon(Icons.tune_rounded,
-                                            size: 20),
-                                        style: IconButton.styleFrom(
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                          ),
-                                          padding: const EdgeInsets.all(12),
-                                        ),
-                                        onPressed: () =>
-                                            _openBatchEdit(context, allSongs),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ],
+                              ),
                             ),
+                            artworkSize: 148,
+                            circularArtwork: true,
+                            shadowColor: p?.primary,
+                            title: widget.artistName,
+                            metaText:
+                                '${currentAlbums.length} ${currentAlbums.length == 1 ? 'album' : 'albums'} • $totalTracks tracks • ${formatPlaylistDuration(totalMs)}',
+                            playLabel: 'Play All',
+                            onPlay: widget.onPlayAll,
+                            onShuffle: widget.onShuffleAll,
+                            onMore:
+                                allSongs.isEmpty ? null : showArtistMoreSheet,
+                            moreTooltip: 'Artist options',
                           ),
                         ),
                         if (currentAlbums.isNotEmpty)
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    'Albums',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleSmall
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 0.2,
-                                          color: cs.primary,
-                                        ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Divider(
-                                      color: cs.outlineVariant
-                                          .withValues(alpha: 0.35),
-                                      height: 1,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                          const SliverToBoxAdapter(
+                            child: SleeveSectionHeader(
+                              title: 'Albums',
+                              icon: Icons.album_rounded,
                             ),
                           ),
                         SliverList(

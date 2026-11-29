@@ -8,6 +8,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import 'package:just_audio/just_audio.dart';
 import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
+import '../services/app_state_controller.dart';
 import '../services/playback_controller.dart';
 import '../utils/palette_compute.dart';
 import '../ui/shared/fast_artwork_widget.dart';
@@ -15,9 +16,10 @@ import '../utils/format_utils.dart';
 import '../utils/song_sort_utils.dart';
 import '../ui/shared/bottom_bars_gutter.dart';
 import '../ui/shared/app_action_sheet.dart';
+import '../ui/shared/floating_bottom_dock.dart';
+import '../ui/shared/sleeve_detail_scaffold.dart';
 import '../widgets/universal_song_tile.dart';
 import '../dialogs/add_songs_sheet.dart';
-import '../widgets/multi_select_action_bar.dart';
 import '../ui/shared/app_empty_state.dart';
 import 'now_playing_page.dart';
 export 'smart_playlist_page.dart';
@@ -72,13 +74,13 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
   bool _selectionMode = false;
   final Set<int> _selectedSongIds = <int>{};
   late final ScrollController _scrollController;
-  bool _isScrolled = false;
+  final ValueNotifier<bool> _isScrolledNotifier = ValueNotifier<bool>(false);
 
   void _handleScroll() {
     if (!_scrollController.hasClients) return;
     final scrolled = _scrollController.offset > 50;
-    if (scrolled != _isScrolled) {
-      setState(() => _isScrolled = scrolled);
+    if (scrolled != _isScrolledNotifier.value) {
+      _isScrolledNotifier.value = scrolled;
     }
   }
 
@@ -175,8 +177,13 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
 
   @override
   void dispose() {
+    if (widget.embeddedInHome &&
+        AppStateController.instance.detailSelectionDock.value != null) {
+      AppStateController.instance.detailSelectionDock.value = null;
+    }
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
+    _isScrolledNotifier.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -601,6 +608,18 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
           title: 'Playlist Options',
           items: [
             AppActionItem(
+              icon: Icons.search_rounded,
+              title: 'Search in playlist',
+              subtitle: 'Filter tracks in ${widget.playlistName}',
+              onTap: () {
+                if (widget.embeddedInHome) {
+                  AppStateController.instance.openContextualSearch();
+                } else {
+                  setState(() => _isSearching = true);
+                }
+              },
+            ),
+            AppActionItem(
               icon: Icons.add_rounded,
               title: 'Add songs',
               subtitle: 'Add more tracks to this playlist',
@@ -709,6 +728,43 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
         !_selectionMode &&
         !_isSearching;
 
+    Widget buildSelectionDock() {
+      final selectedSongs = allSongs
+          .where((s) => _selectedSongIds.contains(s.id))
+          .toList(growable: false);
+      return SelectionActionDock(
+        onCancel: _exitSelectionMode,
+        actions: [
+          SelectionDockAction(
+            icon: Icons.playlist_play_rounded,
+            label: 'Next',
+            onPressed: selectedSongs.isEmpty
+                ? null
+                : () {
+                    playbackController.insertAllInQueue(selectedSongs);
+                    _exitSelectionMode();
+                  },
+          ),
+          SelectionDockAction(
+            icon: Icons.queue_music_rounded,
+            label: 'Queue',
+            onPressed: selectedSongs.isEmpty
+                ? null
+                : () {
+                    playbackController.addAllToQueueEnd(selectedSongs);
+                    _exitSelectionMode();
+                  },
+          ),
+          SelectionDockAction(
+            icon: Icons.delete_outline_rounded,
+            label: 'Remove',
+            isDestructive: true,
+            onPressed: _selectedSongIds.isEmpty ? null : _confirmRemoveSelected,
+          ),
+        ],
+      );
+    }
+
     final content = Material(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: FutureBuilder<({Color primary, Color secondary, Color tertiary})?>(
@@ -717,48 +773,14 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
         builder: (context, snap) {
         final p = snap.data;
         final bgA = p?.primary;
-        final bgB = p?.secondary;
-        final bgC = p?.tertiary;
-        final top = bgA != null
-            ? Color.alphaBlend(
-                bgA.withValues(alpha: isDark ? 0.22 : 0.12),
-                cs.surface,
-              )
-            : cs.surfaceContainerLow;
-        final mid = bgB != null
-            ? Color.alphaBlend(
-                bgB.withValues(alpha: isDark ? 0.15 : 0.08),
-                cs.surface,
-              )
-            : cs.surface;
-        final accent = bgC != null
-            ? Color.alphaBlend(
-                bgC.withValues(alpha: isDark ? 0.12 : 0.06),
-                cs.surface,
-              )
-            : cs.surface;
 
         return Stack(
           children: [
             Positioned.fill(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: p != null
-                    ? DecoratedBox(
-                        key: ValueKey<int>(Object.hash(bgA, bgB)),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [top, mid, accent, cs.surface],
-                            stops: const [0.0, 0.38, 0.72, 1.0],
-                          ),
-                        ),
-                        child: const SizedBox.expand(),
-                      )
-                    : const SizedBox.expand(key: ValueKey<String>('empty_palette')),
+              child: SleeveDetailBackdrop(
+                primaryColor: p?.primary,
+                secondaryColor: p?.secondary,
+                tertiaryColor: p?.tertiary,
               ),
             ),
             StreamBuilder<int?>(
@@ -774,185 +796,116 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        SliverAppBar(
-                          pinned: true,
-                          elevation: 0,
-                          scrolledUnderElevation: 0,
-                          backgroundColor: _isScrolled
-                              ? Color.alphaBlend(
-                                  cs.surface.withValues(alpha: isDark ? 0.92 : 0.96),
-                                  top,
-                                )
-                              : Colors.transparent,
-                          surfaceTintColor: Colors.transparent,
-                          foregroundColor: cs.onSurface,
-                  leading: _isSearching
-                      ? IconButton(
-                          tooltip: 'Back',
-                          icon: const Icon(Icons.arrow_back_rounded),
-                          onPressed: () {
+                        SleeveDetailAppBar(
+                          title: widget.playlistName,
+                          isScrolled: _isScrolledNotifier,
+                          palettePrimary: p?.primary,
+                          showBackButton: _isSearching ||
+                              _selectionMode ||
+                              widget.embeddedInHome ||
+                              Navigator.canPop(context),
+                          onBack: () {
                             FocusScope.of(context).unfocus();
                             FocusManager.instance.primaryFocus?.unfocus();
                             SystemChannels.textInput.invokeMethod('TextInput.hide');
-                            setState(() {
-                              _isSearching = false;
-                              _searchController.clear();
-                              _searchQuery = '';
-                            });
+                            if (_isSearching) {
+                              setState(() {
+                                _isSearching = false;
+                                _searchController.clear();
+                                _searchQuery = '';
+                              });
+                              return;
+                            }
+                            if (_selectionMode) {
+                              _exitSelectionMode();
+                              return;
+                            }
+                            if (widget.embeddedInHome) {
+                              widget.onClose?.call();
+                            } else if (Navigator.canPop(context)) {
+                              Navigator.pop(context);
+                            }
                           },
-                        )
-                      : (widget.embeddedInHome
-                          ? IconButton(
-                              tooltip: 'Back',
-                              icon: const Icon(Icons.arrow_back_rounded),
-                              onPressed: () {
-                                FocusScope.of(context).unfocus();
-                                FocusManager.instance.primaryFocus?.unfocus();
-                                SystemChannels.textInput.invokeMethod('TextInput.hide');
-                                widget.onClose?.call();
-                              },
-                            )
-                          : (Navigator.canPop(context)
-                              ? IconButton(
-                                  tooltip: 'Back',
-                                  icon: const Icon(Icons.arrow_back_rounded),
-                                  onPressed: () {
+                          titleOverride: _isSearching
+                              ? TextField(
+                                  controller: _searchController,
+                                  autofocus: true,
+                                  onTapOutside: (_) {
                                     FocusScope.of(context).unfocus();
                                     FocusManager.instance.primaryFocus?.unfocus();
                                     SystemChannels.textInput.invokeMethod('TextInput.hide');
-                                    Navigator.pop(context);
                                   },
-                                )
-                              : null)),
-                  title: _isSearching
-                      ? TextField(
-                          controller: _searchController,
-                          autofocus: true,
-                          onTapOutside: (_) {
-                            FocusScope.of(context).unfocus();
-                            FocusManager.instance.primaryFocus?.unfocus();
-                            SystemChannels.textInput.invokeMethod('TextInput.hide');
-                          },
-                          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            color: cs.onSurface,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: 'Search playlist...',
-                            hintStyle: TextStyle(
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.7),
-                            ),
-                            border: InputBorder.none,
-                          ),
-                        )
-                      : (_selectionMode
-                          ? Text(
-                              '${_selectedSongIds.length} selected',
-                              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            )
-                          : AnimatedOpacity(
-                              duration: const Duration(milliseconds: 220),
-                              opacity: _isScrolled ? 1.0 : 0.0,
-                              child: Text(
-                                widget.playlistName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            )),
-                  actions: [
-                    if (_isSearching) ...[
-                      IconButton(
-                        tooltip: 'Clear search',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () {
-                          FocusScope.of(context).unfocus();
-                          setState(() {
-                            _isSearching = false;
-                            _searchController.clear();
-                            _searchQuery = '';
-                          });
-                        },
-                      ),
-                    ] else if (_selectionMode) ...[
-                      MultiSelectActionButtons(
-                        selectedCount: _selectedSongIds.length,
-                        totalCount: songs.length,
-                        onToggleSelectAll: () {
-                          setState(() {
-                            if (_selectedSongIds.length == songs.length) {
-                              _selectedSongIds.clear();
-                            } else {
-                              _selectedSongIds.addAll(songs.map((s) => s.id));
-                            }
-                          });
-                        },
-                        onRemove: _confirmRemoveSelected,
-                        onCancel: _exitSelectionMode,
-                      ),
-                    ] else ...[
-                      if (_isScrolled) ...[
-                        IconButton(
-                          tooltip: 'Play',
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          onPressed: songs.isEmpty
-                              ? null
-                              : () async => widget.playFromQueue(songs, 0),
-                        ),
-                        IconButton(
-                          tooltip: 'Shuffle',
-                          icon: const Icon(Icons.shuffle_rounded),
-                          onPressed: allSongs.isEmpty
-                              ? null
-                              : () async => _playShuffledQueue(allSongs),
-                        ),
-                      ],
-                      IconButton(
-                        tooltip: 'Search in playlist',
-                        icon: const Icon(Icons.search_rounded),
-                        onPressed: () {
-                          setState(() => _isSearching = true);
-                        },
-                      ),
-                      IconButton(
-                        tooltip: 'More options',
-                        icon: const Icon(Icons.more_horiz_rounded),
-                        onPressed: () => _showPlaylistOptionsMenu(context, allSongs, totalMs),
-                      ),
-                    ],
-                  ],
-                ),
-                if (!_isSearching)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 320),
-                            curve: Curves.easeOutCubic,
-                            width: 160,
-                            height: 160,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(24),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: (bgA ?? Colors.black).withValues(
-                                    alpha: isDark ? 0.40 : 0.16,
+                                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                                        color: cs.onSurface,
+                                      ),
+                                  decoration: InputDecoration(
+                                    hintText: 'Search playlist...',
+                                    hintStyle: TextStyle(
+                                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                                    ),
+                                    border: InputBorder.none,
                                   ),
-                                  blurRadius: 28,
-                                  offset: const Offset(0, 12),
-                                  spreadRadius: -2,
+                                )
+                              : (_selectionMode
+                                  ? Text(
+                                      '${_selectedSongIds.length} selected',
+                                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    )
+                                  : null),
+                          onPlay: (!_isSearching && !_selectionMode && songs.isNotEmpty)
+                              ? () => widget.playFromQueue(songs, 0)
+                              : null,
+                          onShuffle: (!_isSearching && !_selectionMode && allSongs.isNotEmpty)
+                              ? () => _playShuffledQueue(allSongs)
+                              : null,
+                          extraActions: [
+                            if (_isSearching)
+                              IconButton(
+                                tooltip: 'Clear search',
+                                icon: const Icon(Icons.close_rounded),
+                                onPressed: () {
+                                  FocusScope.of(context).unfocus();
+                                  setState(() {
+                                    _isSearching = false;
+                                    _searchController.clear();
+                                    _searchQuery = '';
+                                  });
+                                },
+                              )
+                            else if (_selectionMode)
+                              IconButton(
+                                tooltip: _selectedSongIds.length == songs.length
+                                    ? 'Deselect all'
+                                    : 'Select all',
+                                icon: Icon(
+                                  _selectedSongIds.length == songs.length
+                                      ? Icons.deselect_rounded
+                                      : Icons.select_all_rounded,
                                 ),
-                              ],
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(24),
-                              child: allSongs.isEmpty
+                                onPressed: () {
+                                  setState(() {
+                                    if (_selectedSongIds.length == songs.length) {
+                                      _selectedSongIds.clear();
+                                    } else {
+                                      _selectedSongIds.addAll(songs.map((s) => s.id));
+                                    }
+                                  });
+                                },
+                              ),
+                          ],
+                          onMorePressed: (!_isSearching && !_selectionMode)
+                              ? () => _showPlaylistOptionsMenu(context, allSongs, totalMs)
+                              : null,
+                          moreTooltip: 'Playlist options',
+                        ),
+                        if (!_isSearching)
+                          SliverToBoxAdapter(
+                            child: SleeveDetailHeader(
+                              artworkSize: 164,
+                              shadowColor: bgA,
+                              artwork: allSongs.isEmpty
                                   ? Container(
                                       color: cs.surfaceContainerHighest,
                                       child: Icon(
@@ -964,8 +917,8 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
                                   : FastArtworkWidget(
                                       id: allSongs.first.id,
                                       type: ArtworkType.AUDIO,
-                                      width: 160,
-                                      height: 160,
+                                      width: 164,
+                                      height: 164,
                                       artworkFit: BoxFit.cover,
                                       nullArtworkWidget: Container(
                                         color: cs.surfaceContainerHighest,
@@ -976,127 +929,53 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
                                         ),
                                       ),
                                     ),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            widget.playlistName,
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            subtitle,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: cs.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (_playlistSort != PlaylistSort.manual) ...[
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.secondaryContainer.withValues(
-                                  alpha: isDark ? 0.35 : 0.6,
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
+                              title: widget.playlistName,
+                              metaText: subtitle,
+                              onPlay: songs.isEmpty
+                                  ? null
+                                  : () => widget.playFromQueue(songs, 0),
+                              onShuffle: allSongs.isEmpty
+                                  ? null
+                                  : () => _playShuffledQueue(allSongs),
+                              onMore: () =>
+                                  _showPlaylistOptionsMenu(context, allSongs, totalMs),
+                              moreTooltip: 'Playlist options',
+                              extraContent: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Icon(
-                                    Icons.sort_rounded,
-                                    size: 14,
-                                    color: cs.onSecondaryContainer,
+                                  ActionChip(
+                                    avatar: const Icon(Icons.add_rounded, size: 17),
+                                    label: const Text('Add songs'),
+                                    onPressed: _addSongs,
+                                    visualDensity: VisualDensity.compact,
                                   ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    'Sorted by ${_playlistSortLabel(_playlistSort)}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.onSecondaryContainer,
+                                  if (_playlistSort != PlaylistSort.manual)
+                                    Chip(
+                                      avatar: Icon(
+                                        Icons.sort_rounded,
+                                        size: 15,
+                                        color: cs.onSecondaryContainer,
+                                      ),
+                                      label: Text(
+                                        'Sorted by ${_playlistSortLabel(_playlistSort)}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: cs.onSecondaryContainer,
+                                        ),
+                                      ),
+                                      backgroundColor: cs.secondaryContainer
+                                          .withValues(alpha: isDark ? 0.35 : 0.6),
+                                      side: BorderSide.none,
+                                      visualDensity: VisualDensity.compact,
                                     ),
-                                  ),
                                 ],
                               ),
                             ),
-                          ],
-                          const SizedBox(height: 18),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: FilledButton.icon(
-                                  onPressed: songs.isEmpty
-                                      ? null
-                                      : () async => widget.playFromQueue(songs, 0),
-                                  icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                                  label: const Text(
-                                    'Play',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                  style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: allSongs.isEmpty
-                                      ? null
-                                      : () async => _playShuffledQueue(allSongs),
-                                  icon: const Icon(Icons.shuffle_rounded, size: 20),
-                                  label: const Text(
-                                    'Shuffle',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                  style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              IconButton.filledTonal(
-                                tooltip: 'Add songs',
-                                onPressed: _addSongs,
-                                icon: const Icon(Icons.add_rounded),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton.filledTonal(
-                                tooltip: 'More options',
-                                onPressed: () => _showPlaylistOptionsMenu(context, allSongs, totalMs),
-                                icon: const Icon(Icons.more_horiz_rounded),
-                              ),
-                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
                 if (songs.isEmpty)
                   AppEmptyState.sliver(
                     icon: _isSearching
@@ -1273,25 +1152,37 @@ class UserPlaylistPageState extends State<UserPlaylistPage> {
     ),
   );
 
-    if (widget.embeddedInHome) return content;
+    if (widget.embeddedInHome) {
+      final desiredDock = _selectionMode ? buildSelectionDock() : null;
+      if (desiredDock != null ||
+          AppStateController.instance.detailSelectionDock.value != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          AppStateController.instance.detailSelectionDock.value = desiredDock;
+        });
+      }
+      return content;
+    }
 
     return Scaffold(
       extendBody: true,
-      bottomNavigationBar: StreamBuilder<int?>(
-        stream: widget.player.currentIndexStream,
-        builder: (context, snapshot) {
-          return buildDetailBottomBars(
-            context: context,
-            player: widget.player,
-            songs: widget.librarySongs,
-            currentIndex: snapshot.data ?? widget.player.currentIndex,
-            onQueueChanged: widget.onQueueChanged,
-            onOpenNowPlaying: widget.onOpenNowPlaying,
-            selectedTabIndex: widget.selectedTabIndex,
-            onNavigateTab: widget.onNavigateTab,
-          );
-        },
-      ),
+      bottomNavigationBar: _selectionMode
+          ? buildSelectionDock()
+          : StreamBuilder<int?>(
+              stream: widget.player.currentIndexStream,
+              builder: (context, snapshot) {
+                return buildDetailBottomBars(
+                  context: context,
+                  player: widget.player,
+                  songs: widget.librarySongs,
+                  currentIndex: snapshot.data ?? widget.player.currentIndex,
+                  onQueueChanged: widget.onQueueChanged,
+                  onOpenNowPlaying: widget.onOpenNowPlaying,
+                  selectedTabIndex: widget.selectedTabIndex,
+                  onNavigateTab: widget.onNavigateTab,
+                );
+              },
+            ),
       body: content,
     );
   }

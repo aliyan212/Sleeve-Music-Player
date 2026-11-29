@@ -261,9 +261,59 @@ class AppearanceSettingsPage extends StatelessWidget {
               ),
               buildSubOptionCard(
                 title: 'Frosted Glass Artwork',
-                subtitle: 'Full-bleed album cover heavily blurred with a translucent glass scrim',
+                subtitle: 'Full-bleed album cover softly blurred into a cached glass backdrop',
                 isSelected: currentBgStyle == 'frostedGlass',
                 onTap: () => SettingsService.instance.setNowPlayingBgStyle('frostedGlass'),
+              ),
+
+              buildSectionHeader('Visual Performance', Icons.speed_rounded),
+              buildSubOptionCard(
+                title: 'Smooth / Helio G (Recommended)',
+                subtitle: 'Eliminates live scrolling blurs, artwork pulse & card shadows for silky 60fps on mid-range GPUs',
+                isSelected: SettingsService.instance.performanceProfile == PerformanceProfile.smooth,
+                onTap: () => SettingsService.instance.setPerformanceProfile(PerformanceProfile.smooth),
+              ),
+              buildSubOptionCard(
+                title: 'Standard (Full Effects)',
+                subtitle: 'Enables frosted bar blur, artwork pulse, and soft lyrics edge glow',
+                isSelected: SettingsService.instance.performanceProfile == PerformanceProfile.standard,
+                onTap: () => SettingsService.instance.setPerformanceProfile(PerformanceProfile.standard),
+              ),
+              buildSubOptionCard(
+                title: 'Ultra-Lite / Battery Saver',
+                subtitle: 'Static tonal backgrounds and minimal animations for maximum battery life',
+                isSelected: SettingsService.instance.performanceProfile == PerformanceProfile.ultraLite,
+                onTap: () => SettingsService.instance.setPerformanceProfile(PerformanceProfile.ultraLite),
+              ),
+
+              buildSectionHeader('Now Playing Details', Icons.auto_awesome_rounded),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+                title: const Text('Inline Lyrics Preview', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  'Show a compact 1-line synced lyric pill below album artwork',
+                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+                ),
+                secondary: Icon(Icons.lyrics_rounded, color: cs.onSurfaceVariant),
+                value: SettingsService.instance.showInlineLyricsPreview,
+                onChanged: (val) {
+                  HapticFeedback.selectionClick();
+                  SettingsService.instance.setShowInlineLyricsPreview(val);
+                },
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+                title: const Text('Audio Format Badge', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  'Show subtle file format pill (FLAC, MP3, OPUS) on Now Playing',
+                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+                ),
+                secondary: Icon(Icons.high_quality_rounded, color: cs.onSurfaceVariant),
+                value: SettingsService.instance.showAudioQualityBadge,
+                onChanged: (val) {
+                  HapticFeedback.selectionClick();
+                  SettingsService.instance.setShowAudioQualityBadge(val);
+                },
               ),
 
               buildSectionHeader('Display & Navigation', Icons.dock_rounded),

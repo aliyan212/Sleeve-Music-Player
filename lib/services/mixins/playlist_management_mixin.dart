@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../data/models/user_playlist.dart';
 import '../../dialogs/playlist_dialogs.dart';
 import '../../pages/playlist_page.dart';
+import '../../widgets/search/app_search_view.dart';
 import '../app_local_store.dart';
 import '../playback_controller.dart';
 import '../loved_songs_service.dart';
@@ -20,7 +21,14 @@ mixin PlaylistManagementMixin on ChangeNotifier {
   // Dependencies satisfied by AppStateController or NavigationStateMixin:
   List<SongModel> get songs;
   void recomputeAllData();
-  void showInlineDetail(Widget detailContent);
+  void showInlineDetail(
+    Widget detailContent, {
+    String? id,
+    String title = '',
+    SearchFilter? contextualSearchFilter,
+    List<SongModel>? scopedSongs,
+    String? scopeLabel,
+  });
   void closeInlineDetail();
   int get selectedTabIndex;
   void selectTab(int index);
@@ -446,7 +454,12 @@ mixin PlaylistManagementMixin on ChangeNotifier {
 
   void openUserPlaylistPage(BuildContext context, UserPlaylist playlist) {
     final playlistId = playlist.id;
-    final isPushed = nowPlayingRouteActive || inlineDetailContent != null;
+    final isPushed = nowPlayingRouteActive;
+    final songMap = {for (final s in songs) s.id: s};
+    final playlistSongs = playlist.songIds
+        .map((id) => songMap[id])
+        .whereType<SongModel>()
+        .toList(growable: false);
 
     final page = UserPlaylistPage(
       player: playbackController.player,
@@ -504,7 +517,14 @@ mixin PlaylistManagementMixin on ChangeNotifier {
         ),
       );
     } else {
-      showInlineDetail(page);
+      showInlineDetail(
+        page,
+        id: 'playlist_$playlistId',
+        title: playlist.name,
+        contextualSearchFilter: SearchFilter.tracks,
+        scopedSongs: playlistSongs,
+        scopeLabel: playlist.name,
+      );
     }
   }
 

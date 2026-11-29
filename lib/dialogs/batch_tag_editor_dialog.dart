@@ -11,6 +11,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import '../services/local_audio_scanner.dart';
 import '../services/app_state_controller.dart';
 import '../ui/shared/fast_artwork_widget.dart';
+import '../utils/album_art_policy.dart';
 import '../utils/cover_art_utils.dart';
 import '../utils/song_sort_utils.dart';
 import '../utils/tag_write_access.dart';
@@ -63,6 +64,7 @@ class _BatchTagEditorDialogState extends State<BatchTagEditorDialog> {
   CoverAction _coverAction = CoverAction.keep;
   Uint8List? _newCoverBytes;
   MimeType? _newCoverMime;
+  bool _writeFolderCover = false;
 
   bool _isSaving = false;
   double _saveProgress = 0.0;
@@ -464,25 +466,31 @@ class _BatchTagEditorDialogState extends State<BatchTagEditorDialog> {
             final updatedSong = SongModel(updatedMap);
             updatedSongs.add(updatedSong);
 
-            LocalAudioScanner.instance.registerSongPath(song.id, song.data);
-            if (song.albumId != null && song.albumId! > 0) {
+            final isTrustedAlbum = AlbumArtPolicy.isTrustedAlbum(updatedSong);
+            final safeAlbumId = isTrustedAlbum && (updatedSong.albumId ?? 0) > 0
+                ? updatedSong.albumId
+                : null;
+
+            LocalAudioScanner.instance.registerSongPath(updatedSong.id, updatedSong.data);
+            LocalAudioScanner.instance.registerSongTrust(updatedSong.id, isTrustedAlbum);
+            if (safeAlbumId != null) {
               LocalAudioScanner.instance.registerAlbumRepresentativePath(
-                song.albumId!,
-                song.data,
+                safeAlbumId,
+                updatedSong.data,
               );
             }
 
             if (_coverAction == CoverAction.remove) {
-              evictArtworkCache(song.id);
-              if (song.albumId != null && song.albumId! > 0) {
-                evictArtworkCache(song.albumId!);
+              evictArtworkCache(updatedSong.id, type: ArtworkType.AUDIO);
+              if (safeAlbumId != null) {
+                evictArtworkCache(safeAlbumId, type: ArtworkType.ALBUM);
               }
             } else if (_coverAction == CoverAction.replace &&
                 _newCoverBytes != null) {
               updateArtworkCache(
-                song.id,
+                updatedSong.id,
                 _newCoverBytes!,
-                albumId: song.albumId,
+                albumId: safeAlbumId,
               );
             }
           } catch (songErr) {
@@ -491,13 +499,21 @@ class _BatchTagEditorDialogState extends State<BatchTagEditorDialog> {
           }
         }
 
-        // Companion cover write for album folder
+        // Companion cover.jpg write ONLY when explicitly opted in AND the folder
+        // is a verified dedicated single-album directory (never /Download or mixed folders).
         if (_coverAction == CoverAction.replace &&
+            _writeFolderCover &&
             _newCoverBytes != null &&
-            widget.songs.isNotEmpty) {
+            updatedSongs.isNotEmpty) {
           try {
-            final parentDir = File(widget.songs.first.data).parent;
-            if (parentDir.existsSync()) {
+            final parentDir = File(updatedSongs.first.data).parent;
+            final normDir = AlbumArtPolicy.parentFolderPath(updatedSongs.first.data);
+            final allInDir = AppStateController.instance.songs
+                .where((s) => AlbumArtPolicy.parentFolderPath(s.data) == normDir)
+                .map((s) => updatedSongs.firstWhere((u) => u.id == s.id, orElse: () => s))
+                .toList();
+            if (parentDir.existsSync() &&
+                AlbumArtPolicy.isDedicatedAlbumFolder(normDir, allInDir)) {
               final companion = File('${parentDir.path}/cover.jpg');
               await companion.writeAsBytes(_newCoverBytes!, flush: true);
             }
@@ -827,7 +843,7 @@ class _BatchTagEditorDialogState extends State<BatchTagEditorDialog> {
                                           }
                                         },
                                 ),
-                                if (_coverAction == CoverAction.replace)
+                                if (_coverAction == CoverAction.replace) ...[
                                   TextButton.icon(
                                     onPressed: _isSaving ? null : _pickCoverArt,
                                     icon: const Icon(Icons.photo_library_rounded, size: 18),
@@ -837,6 +853,30 @@ class _BatchTagEditorDialogState extends State<BatchTagEditorDialog> {
                                           : 'Select Image',
                                     ),
                                   ),
+                                  if (repSong != null &&
+                                      !AlbumArtPolicy.isGenericDumpFolder(
+                                        AlbumArtPolicy.parentFolderPath(repSong.data),
+                                      ))
+                                    CheckboxListTile(
+                                      dense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      controlAffinity: ListTileControlAffinity.leading,
+                                      title: const Text(
+                                        'Also save folder cover.jpg',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                      subtitle: const Text(
+                                        'Only for dedicated single-album folders',
+                                        style: TextStyle(fontSize: 11),
+                                      ),
+                                      value: _writeFolderCover,
+                                      onChanged: _isSaving
+                                          ? null
+                                          : (v) => setState(
+                                                () => _writeFolderCover = v ?? false,
+                                              ),
+                                    ),
+                                ],
                               ],
                             ),
                           ),

@@ -9,15 +9,21 @@ import android.content.Context
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.provider.MediaStore
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import com.ryanheise.audioservice.AudioServiceActivity
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
 	private val channelName = "com.example.music_player/notifications"
 	private val mediaStoreChannelName = "com.example.music_player/media_store"
+	private val artworkExecutor = Executors.newFixedThreadPool(2)
 
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
@@ -306,8 +312,98 @@ class MainActivity : AudioServiceActivity() {
 						result.success(false)
 					}
 				}
+				"extractEmbeddedArtwork" -> {
+					val path = call.argument<String>("path")
+					val maxDimension = call.argument<Int>("maxDimension") ?: 256
+					val quality = (call.argument<Int>("quality") ?: 82).coerceIn(50, 98)
+					if (path.isNullOrEmpty()) {
+						result.success(null)
+						return@setMethodCallHandler
+					}
+					artworkExecutor.execute {
+						val bytes = extractEmbeddedArtworkBytes(path, maxDimension, quality)
+						runOnUiThread {
+							result.success(bytes)
+						}
+					}
+				}
+				"rescanFile" -> {
+					val path = call.argument<String>("path")
+					if (path.isNullOrEmpty()) {
+						result.success(false)
+						return@setMethodCallHandler
+					}
+					try {
+						MediaScannerConnection.scanFile(this, arrayOf(path), null) { _, _ -> }
+						result.success(true)
+					} catch (_: Exception) {
+						result.success(false)
+					}
+				}
 				else -> result.notImplemented()
 			}
 		}
+	}
+
+	private fun extractEmbeddedArtworkBytes(
+		path: String,
+		maxDimension: Int,
+		quality: Int
+	): ByteArray? {
+		val retriever = MediaMetadataRetriever()
+		return try {
+			retriever.setDataSource(path)
+			val raw = retriever.embeddedPicture ?: return null
+			if (raw.isEmpty()) return null
+
+			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+			BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+			val srcW = bounds.outWidth
+			val srcH = bounds.outHeight
+			if (srcW <= 0 || srcH <= 0) return raw
+
+			// If already within target bounds and compact, return as-is to avoid re-encoding.
+			if (srcW <= maxDimension && srcH <= maxDimension && raw.size <= 120 * 1024) {
+				return raw
+			}
+
+			var sampleSize = 1
+			val target = maxDimension.coerceAtLeast(64)
+			while ((srcW / sampleSize) > target * 2 || (srcH / sampleSize) > target * 2) {
+				sampleSize *= 2
+			}
+
+			val decodeOpts = BitmapFactory.Options().apply {
+				inSampleSize = sampleSize
+				inPreferredConfig = Bitmap.Config.RGB_565
+			}
+			val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
+			val scaled = if (decoded.width > target || decoded.height > target) {
+				val ratio = target.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+				val dstW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+				val dstH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+				val resized = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
+				if (resized != decoded) decoded.recycle()
+				resized
+			} else {
+				decoded
+			}
+
+			val out = ByteArrayOutputStream()
+			scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+			scaled.recycle()
+			out.toByteArray()
+		} catch (_: Exception) {
+			null
+		} finally {
+			try {
+				retriever.release()
+			} catch (_: Exception) {}
+		}
+	}
+
+	override fun onDestroy() {
+		artworkExecutor.shutdownNow()
+		super.onDestroy()
 	}
 }
