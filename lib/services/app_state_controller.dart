@@ -659,7 +659,9 @@ class AppStateController extends ChangeNotifier
     }
 
     if (ms > 0) {
-      _lockedDateAddedByPath[s.data] = ms;
+      if (songPath != null && songPath.isNotEmpty) {
+        _lockedDateAddedByPath[songPath] = ms;
+      }
       _lockedDateAddedById[s.id] = ms;
       _persistLockedDateAdded();
     }

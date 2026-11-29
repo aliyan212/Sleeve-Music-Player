@@ -1751,6 +1751,7 @@ void main() {
       expect(find.text('Cosmic Echoes'), findsWidgets);
       expect(find.text('stargazer_odyssey.flac'), findsOneWidget);
       expect(find.text('42 plays'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
     });
 
     test('AppStateController locked date added preserves original date across tag edits', () async {

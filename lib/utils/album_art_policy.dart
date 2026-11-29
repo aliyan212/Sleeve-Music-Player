@@ -106,6 +106,9 @@ class AlbumArtPolicy {
     return name.isEmpty || _genericDumpFolders.contains(name);
   }
 
+  static String _songPath(SongModel song) =>
+      (song.getMap['_data'] ?? song.getMap['data'])?.toString() ?? '';
+
   /// Returns `true` ONLY when [song] belongs to a genuine, explicitly tagged
   /// album rather than an untagged track or Android MediaStore's synthetic
   /// folder-named album (e.g., `album == "Download"`).
@@ -113,7 +116,7 @@ class AlbumArtPolicy {
     return isTrustedAlbumMetadata(
       album: song.album,
       artist: song.artist,
-      filePath: song.data,
+      filePath: _songPath(song),
     );
   }
 
@@ -176,7 +179,7 @@ class AlbumArtPolicy {
   ) {
     final byFolder = <String, List<SongModel>>{};
     for (final song in allSongs) {
-      final dir = parentFolderPath(song.data);
+      final dir = parentFolderPath(_songPath(song));
       if (dir.isEmpty) continue;
       (byFolder[dir] ??= <SongModel>[]).add(song);
     }
@@ -195,7 +198,7 @@ class AlbumArtPolicy {
   ) async {
     final dumpDirs = <String>{};
     for (final song in allSongs) {
-      final dir = parentFolderPath(song.data);
+      final dir = parentFolderPath(_songPath(song));
       if (dir.isNotEmpty && isGenericDumpFolder(dir)) {
         dumpDirs.add(dir);
       }

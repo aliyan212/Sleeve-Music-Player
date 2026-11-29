@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 432 432" width="432" height="432">
+  <defs>
+    <!-- Tactile elevation shadows tuned for Android Adaptive Icon foreground -->
+    <filter id="fgDiscShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#5A1A0C" flood-opacity="0.36" />
+    </filter>
+    <filter id="fgSleeveShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="5" dy="8" stdDeviation="9" flood-color="#3B1007" flood-opacity="0.34" />
+    </filter>
+
+    <!-- Front sleeve thumb cutout notch mask (mapped from 512->432) -->
+    <mask id="fgThumbCutout">
+      <rect x="0" y="0" width="512" height="512" fill="white" />
+      <circle cx="308" cy="256" r="44" fill="black" />
+    </mask>
+
+    <linearGradient id="fgFrontPaper" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF9" />
+      <stop offset="55%" stop-color="#F7F1E8" />
+      <stop offset="100%" stop-color="#EBE2D5" />
+    </linearGradient>
+
+    <linearGradient id="fgVinylDisc" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#2C2C35" />
+      <stop offset="45%" stop-color="#1A1A20" />
+      <stop offset="100%" stop-color="#101014" />
+    </linearGradient>
+
+    <linearGradient id="fgDiscSheen" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.04" />
+      <stop offset="52%" stop-color="#FFFFFF" stop-opacity="0.0" />
+      <stop offset="76%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.18" />
+    </linearGradient>
+
+    <linearGradient id="fgLabelAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EE7B5E" />
+      <stop offset="100%" stop-color="#D45539" />
+    </linearGradient>
+  </defs>
+
+  <!--
+    Android Adaptive Icon 108dp grid = 432px (4px per dp).
+    Safe zone circle = 66dp diameter = 264px diameter (radius 132px from center 216,216).
+    Scaling the 512px safe-zone-verified coordinates by 432/512 = 0.84375 places every pixel
+    strictly inside radius 131.6px < 132px so Circle, Squircle, Rounded Square, and Teardrop
+    masks never clip the sleeve or disc.
+  -->
+  <g transform="translate(216, 216) scale(0.80) translate(-256, -256)">
+    <!-- 1. VINYL / CD DISC SLIDING OUT RIGHT -->
+    <g filter="url(#fgDiscShadow)">
+      <circle cx="308" cy="256" r="88" fill="url(#fgVinylDisc)" />
+
+      <!-- Bold concentric grooves -->
+      <circle cx="308" cy="256" r="76" fill="none" stroke="#474757" stroke-width="3.2" opacity="0.85" />
+      <circle cx="308" cy="256" r="61" fill="none" stroke="#3D3D4B" stroke-width="3.0" opacity="0.85" />
+      <circle cx="308" cy="256" r="47" fill="none" stroke="#474757" stroke-width="2.8" opacity="0.80" />
+
+      <!-- Diagonal disc sheen -->
+      <circle cx="308" cy="256" r="88" fill="url(#fgDiscSheen)" />
+
+      <!-- Crisp rim highlight -->
+      <circle cx="308" cy="256" r="86.5" fill="none" stroke="#5E5E70" stroke-width="2.5" opacity="0.65" />
+
+      <!-- Center Label -->
+      <circle cx="308" cy="256" r="34" fill="#F8F2EA" />
+      <circle cx="308" cy="256" r="28" fill="url(#fgLabelAccent)" />
+
+      <!-- Spindle Hole -->
+      <circle cx="308" cy="256" r="10.5" fill="#18181E" />
+    </g>
+
+    <!-- 2. FRONT ALBUM SLEEVE JACKET -->
+    <g filter="url(#fgSleeveShadow)">
+      <rect x="118" y="164" width="184" height="184" rx="26"
+            fill="url(#fgFrontPaper)"
+            mask="url(#fgThumbCutout)" />
+
+      <rect x="119.5" y="165.5" width="181" height="181" rx="24.5"
+            fill="none" stroke="#FFFFFF" stroke-width="2" opacity="0.8"
+            mask="url(#fgThumbCutout)" />
+
+      <!-- Bold, scalable cover identity -->
+      <rect x="148" y="196" width="56" height="13" rx="6.5" fill="#DC5E42" />
+      <rect x="148" y="219" width="34" height="7" rx="3.5" fill="#B5AA9C" opacity="0.7" />
+
+      <path d="M 152 269
+               C 152 263.5 157.8 260.1 162.5 262.9
+               L 204 287.5
+               C 208.6 290.2 208.6 296.8 204 299.5
+               L 162.5 324.1
+               C 157.8 326.9 152 323.5 152 318
+               Z"
+            fill="#DC5E42" />
+    </g>
+  </g>
+</svg>

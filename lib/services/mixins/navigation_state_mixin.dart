@@ -49,7 +49,7 @@ mixin NavigationStateMixin on ChangeNotifier {
 
   final SearchController searchController = SearchController();
 
-  late int selectedTabIndex;
+  int selectedTabIndex = 0;
   bool nowPlayingRouteActive = false;
   DateTime? _lastNowPlayingClosedAt;
 

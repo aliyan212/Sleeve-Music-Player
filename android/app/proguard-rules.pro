@@ -20,3 +20,6 @@
 -keepclassmembers class **.R$drawable {
     public static <fields>;
 }
+
+# Flutter embedding references Play Core deferred-components classes optionally
+-dontwarn com.google.android.play.core.**

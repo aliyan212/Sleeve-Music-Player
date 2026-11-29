@@ -139,7 +139,9 @@ class SettingsService extends ChangeNotifier {
 
   void _applyWakelock() {
     if (!kIsWeb) {
-      WakelockPlus.toggle(enable: _keepScreenAwake);
+      try {
+        WakelockPlus.toggle(enable: _keepScreenAwake).ignore();
+      } catch (_) {}
     }
   }
 }
