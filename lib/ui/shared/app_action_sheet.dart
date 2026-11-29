@@ -34,7 +34,7 @@ class AppActionSection {
 /// Displays a standardized modal bottom sheet conforming to the app's design system.
 Future<T?> showAppActionSheet<T>({
   required BuildContext context,
-  required Widget headerThumbnail,
+  Widget? headerThumbnail,
   required String headerTitle,
   required String headerSubtitle,
   List<AppActionSection>? sections,
@@ -84,12 +84,14 @@ Future<T?> showAppActionSheet<T>({
                 padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
                 child: Row(
                   children: [
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: headerThumbnail,
-                    ),
-                    const SizedBox(width: 14),
+                    if (headerThumbnail != null) ...[
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: headerThumbnail,
+                      ),
+                      const SizedBox(width: 14),
+                    ],
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

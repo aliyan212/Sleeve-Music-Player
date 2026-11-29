@@ -81,8 +81,10 @@ class AppStateController extends ChangeNotifier
 
   static final RegExp _genreSplitRegex = RegExp(r'[/;]');
 
+  @override
   List<AppTab> activeTabs = List.of(AppTab.defaultTabs);
   GenreSort genreSort = GenreSort.nameAsc;
+  @override
   ArtistsViewMode artistsViewMode = ArtistsViewMode.albumArtists;
 
   List<AlbumArtistStat> cachedAlbumArtists = <AlbumArtistStat>[];

@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:music_player/data/models/app_tab.dart';
 import 'package:music_player/data/models/sort_mode.dart';
 import 'package:music_player/services/app_state_controller.dart';
-import 'package:music_player/services/mixins/navigation_state_mixin.dart';
 import 'package:music_player/services/settings_service.dart';
 import 'package:music_player/ui/shared/floating_bottom_dock.dart';
 import 'package:music_player/ui/shared/sleeve_detail_scaffold.dart';
