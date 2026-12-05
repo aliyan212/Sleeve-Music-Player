@@ -16,6 +16,7 @@ class AlphabeticalBubbleScroller extends StatefulWidget {
   final String Function(int index) sectionKeyOf;
   final double headerHeight;
   final double itemHeight;
+  final int crossAxisCount;
   final bool isEnabled;
   final bool isNumericSort;
   final Object? sortKey;
@@ -30,6 +31,7 @@ class AlphabeticalBubbleScroller extends StatefulWidget {
     required this.sectionKeyOf,
     this.headerHeight = 100.0,
     this.itemHeight = 84.0,
+    this.crossAxisCount = 1,
     this.isEnabled = true,
     this.isNumericSort = false,
     this.sortKey,
@@ -74,6 +76,7 @@ class _AlphabeticalBubbleScrollerState extends State<AlphabeticalBubbleScroller>
     if (oldWidget.itemCount != widget.itemCount ||
         oldWidget.itemHeight != widget.itemHeight ||
         oldWidget.headerHeight != widget.headerHeight ||
+        oldWidget.crossAxisCount != widget.crossAxisCount ||
         oldWidget.isNumericSort != widget.isNumericSort ||
         oldWidget.sortKey != widget.sortKey) {
       _cachedSectionMap = null;
@@ -220,10 +223,12 @@ class _AlphabeticalBubbleScrollerState extends State<AlphabeticalBubbleScroller>
 
     if (targetIndex != null) {
       final position = widget.scrollController.position;
-      // When jumping to index 0, scroll to 0.0 to fully expand the app bar.
-      final targetOffset = targetIndex == 0
+      final cols = widget.crossAxisCount < 1 ? 1 : widget.crossAxisCount;
+      final rowIndex = targetIndex ~/ cols;
+      // When jumping to row 0, scroll to 0.0 to fully expand the app bar.
+      final targetOffset = rowIndex == 0
           ? 0.0
-          : (widget.headerHeight + targetIndex * widget.itemHeight).clamp(
+          : (widget.headerHeight + rowIndex * widget.itemHeight).clamp(
               0.0,
               position.maxScrollExtent,
             );
@@ -234,11 +239,13 @@ class _AlphabeticalBubbleScrollerState extends State<AlphabeticalBubbleScroller>
 
   void _updateActiveSectionFromOffset(double offset) {
     if (widget.itemCount == 0) return;
+    final cols = widget.crossAxisCount < 1 ? 1 : widget.crossAxisCount;
     final int index;
     if (offset <= 0 || offset < widget.headerHeight) {
       index = 0;
     } else {
-      index = ((offset - widget.headerHeight) / widget.itemHeight).floor().clamp(
+      final row = ((offset - widget.headerHeight) / widget.itemHeight).floor();
+      index = (row * cols).clamp(
         0,
         widget.itemCount - 1,
       );

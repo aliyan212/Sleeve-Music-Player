@@ -40,6 +40,9 @@ class PlaybackController {
   Stream<bool> get shuffleModeEnabledStream =>
       _player.shuffleModeEnabledStream;
   Stream<LoopMode> get loopModeStream => _player.loopModeStream;
+  Stream<int?> get androidAudioSessionIdStream =>
+      _player.androidAudioSessionIdStream;
+  int? get androidAudioSessionId => _player.androidAudioSessionId;
 
   // ── Properties ─────────────────────────────────────────────────────
   bool get playing => _player.playing;
@@ -1029,53 +1032,8 @@ class PlaybackController {
     return '';
   }
 
-  int _discFromSong(SongModel s) {
-    final v = s.getMap['disc_number'];
-    if (v is int && v > 0) return v;
-    if (v != null) {
-      final str = v.toString().trim();
-      final slash = str.indexOf('/');
-      final discStr = slash != -1 ? str.substring(0, slash).trim() : str;
-      final parsed = int.tryParse(discStr);
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    final track = s.track ?? 0;
-    if (track >= 1000) return track ~/ 1000;
-    return 1;
-  }
-
-  int _trackFromSong(SongModel s) {
-    int t = s.track ?? 0;
-    if (t == 0) {
-      final v = s.getMap['track'];
-      if (v is int && v > 0) {
-        t = v;
-      } else if (v != null) {
-        final str = v.toString().trim();
-        final slash = str.indexOf('/');
-        final trackStr = slash != -1 ? str.substring(0, slash).trim() : str;
-        t = int.tryParse(trackStr) ?? 0;
-      }
-    }
-    if (t >= 1000) t = t % 1000;
-    return t;
-  }
-
-  int _compareDiscAndTrack(SongModel a, SongModel b) {
-    final ad = _discFromSong(a);
-    final bd = _discFromSong(b);
-    if (ad != bd) return ad.compareTo(bd);
-
-    final at = _trackFromSong(a);
-    final bt = _trackFromSong(b);
-    final fat = at == 0 ? 99999 : at;
-    final fbt = bt == 0 ? 99999 : bt;
-    if (fat != fbt) return fat.compareTo(fbt);
-
-    final titleComp = _cs(a.title, b.title);
-    if (titleComp != 0) return titleComp;
-    return a.id.compareTo(b.id);
-  }
+  int _compareDiscAndTrack(SongModel a, SongModel b) =>
+      compareDiscAndTrack(a, b);
 }
 
 /// Singleton instance for the app.

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
+import '../../core/motion/app_motion.dart';
 import '../../data/models/album_stat.dart';
 import '../../data/models/app_tab.dart';
 import '../../data/models/genre_stat.dart';
@@ -14,9 +15,22 @@ import '../../pages/album_page.dart';
 import '../../pages/artist_page.dart';
 import '../../pages/genre_page.dart';
 import '../../pages/now_playing_page.dart';
+import '../../ui/shared/fast_artwork_widget.dart';
 import '../../utils/song_sort_utils.dart';
 import '../../widgets/search/app_search_view.dart';
 import '../playback_controller.dart';
+
+/// Describes the directional/hierarchical nature of the most recent detail
+/// stack transition so [MyHomePage] can pick the exact Material 3 Expressive
+/// animation (horizontal drill-down vs. Z-axis container scale vs. tab exit).
+enum DetailTransitionKind {
+  none,
+  rootToDetail,
+  nestedPush,
+  nestedPop,
+  detailToRoot,
+  tabSwitchExit,
+}
 
 /// Represents a single detail screen hosted inside the persistent [MyHomePage] shell.
 class DetailRouteEntry {
@@ -26,6 +40,7 @@ class DetailRouteEntry {
   final SearchFilter? contextualSearchFilter;
   final List<SongModel>? scopedSongs;
   final String? scopeLabel;
+  final DetailMorphOrigin? morphOrigin;
 
   const DetailRouteEntry({
     required this.id,
@@ -34,7 +49,20 @@ class DetailRouteEntry {
     this.contextualSearchFilter,
     this.scopedSongs,
     this.scopeLabel,
+    this.morphOrigin,
   });
+
+  DetailRouteEntry copyWithOrigin(DetailMorphOrigin? origin) {
+    return DetailRouteEntry(
+      id: id,
+      title: title,
+      content: content,
+      contextualSearchFilter: contextualSearchFilter,
+      scopedSongs: scopedSongs,
+      scopeLabel: scopeLabel,
+      morphOrigin: origin,
+    );
+  }
 }
 
 /// Mixin managing app-wide navigation state, tabs, multi-level in-shell detail
@@ -55,12 +83,26 @@ mixin NavigationStateMixin on ChangeNotifier {
 
   bool hideBottomBars = false;
   final List<DetailRouteEntry> _detailStack = <DetailRouteEntry>[];
+  DetailTransitionKind _lastDetailTransition = DetailTransitionKind.none;
+  DetailMorphOrigin? _lastPoppedMorphOrigin;
 
   List<DetailRouteEntry> get detailStack => List.unmodifiable(_detailStack);
   bool get hasDetailPages => _detailStack.isNotEmpty;
   int get detailDepth => _detailStack.length;
+  DetailTransitionKind get lastDetailTransition => _lastDetailTransition;
   DetailRouteEntry? get currentDetailEntry =>
       _detailStack.isNotEmpty ? _detailStack.last : null;
+
+  /// Card origin rect for the currently animating detail push or pop.
+  DetailMorphOrigin? get activeDetailMorphOrigin {
+    return switch (_lastDetailTransition) {
+      DetailTransitionKind.rootToDetail || DetailTransitionKind.nestedPush =>
+        currentDetailEntry?.morphOrigin,
+      DetailTransitionKind.detailToRoot || DetailTransitionKind.nestedPop =>
+        _lastPoppedMorphOrigin,
+      DetailTransitionKind.tabSwitchExit || DetailTransitionKind.none => null,
+    };
+  }
 
   /// Backward-compatible accessor returning the top detail page in the stack.
   Widget? get inlineDetailContent =>
@@ -68,8 +110,10 @@ mixin NavigationStateMixin on ChangeNotifier {
 
   /// Backward-compatible setter bridging legacy single-slot detail code/tests.
   set inlineDetailContent(Widget? value) {
+    final hadDetail = _detailStack.isNotEmpty;
     _detailStack.clear();
     if (value != null) {
+      _lastDetailTransition = DetailTransitionKind.rootToDetail;
       _detailStack.add(
         DetailRouteEntry(
           id: 'inline_${value.hashCode}',
@@ -77,6 +121,8 @@ mixin NavigationStateMixin on ChangeNotifier {
           content: value,
         ),
       );
+    } else if (hadDetail) {
+      _lastDetailTransition = DetailTransitionKind.detailToRoot;
     }
   }
 
@@ -98,6 +144,8 @@ mixin NavigationStateMixin on ChangeNotifier {
     }
     if (_detailStack.isNotEmpty) {
       _detailStack.clear();
+      _lastPoppedMorphOrigin = null;
+      _lastDetailTransition = DetailTransitionKind.tabSwitchExit;
     }
     selectedTabIndex = index;
     notifyListeners();
@@ -112,7 +160,14 @@ mixin NavigationStateMixin on ChangeNotifier {
     if (detailSelectionDock.value != null) {
       detailSelectionDock.value = null;
     }
-    _detailStack.add(entry);
+    final pendingOrigin = AppMotion.consumeDetailOrigin();
+    final resolvedEntry =
+        entry.morphOrigin != null ? entry : entry.copyWithOrigin(pendingOrigin);
+    _lastPoppedMorphOrigin = null;
+    _lastDetailTransition = _detailStack.isEmpty
+        ? DetailTransitionKind.rootToDetail
+        : DetailTransitionKind.nestedPush;
+    _detailStack.add(resolvedEntry);
     hideBottomBars = false;
     notifyListeners();
   }
@@ -124,7 +179,11 @@ mixin NavigationStateMixin on ChangeNotifier {
     if (detailSelectionDock.value != null) {
       detailSelectionDock.value = null;
     }
-    _detailStack.removeLast();
+    final popped = _detailStack.removeLast();
+    _lastPoppedMorphOrigin = popped.morphOrigin;
+    _lastDetailTransition = _detailStack.isEmpty
+        ? DetailTransitionKind.detailToRoot
+        : DetailTransitionKind.nestedPop;
     notifyListeners();
     return true;
   }
@@ -137,7 +196,21 @@ mixin NavigationStateMixin on ChangeNotifier {
     }
     SystemChannels.textInput.invokeMethod('TextInput.hide');
     _detailStack.clear();
+    _lastPoppedMorphOrigin = null;
+    _lastDetailTransition = DetailTransitionKind.detailToRoot;
     notifyListeners();
+  }
+
+  /// Dismisses full-screen modal routes (such as [NowPlayingPage] or search)
+  /// back to the root [MyHomePage] shell so every Album/Artist/Genre/Playlist
+  /// destination lives in the single unified in-shell detail stack.
+  void dismissModalOverlaysForShellNavigation(BuildContext context) {
+    if (!nowPlayingRouteActive) return;
+    nowPlayingRouteActive = false;
+    _lastNowPlayingClosedAt = null;
+    if (context.mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
   }
 
   void showInlineDetail(
@@ -365,21 +438,19 @@ mixin NavigationStateMixin on ChangeNotifier {
     final lastClosed = _lastNowPlayingClosedAt;
     if (lastClosed != null &&
         DateTime.now().difference(lastClosed) <
-            const Duration(milliseconds: 500)) {
+            const Duration(milliseconds: 280)) {
       return;
     }
 
     nowPlayingRouteActive = true;
+    final cachedBytes =
+        peekCachedArtworkBytes(song.id, size: kFullArtworkSize) ??
+        peekCachedArtworkBytes(song.id, size: kThumbArtworkSize);
+    NowPlayingMorphAnchor.updateArtworkBytes(song.id, cachedBytes);
     try {
       await Navigator.of(context).push(
-        PageRouteBuilder(
-          opaque: false,
-          barrierDismissible: false,
-          barrierColor: Colors.transparent,
-          barrierLabel: 'Now Playing',
-          transitionDuration: const Duration(milliseconds: 360),
-          reverseTransitionDuration: const Duration(milliseconds: 300),
-          pageBuilder: (context, _, _) => NowPlayingPage(
+        AppMotion.nowPlayingRoute<void>(
+          NowPlayingPage(
             player: playbackController.player,
             song: song,
             songs: songs,
@@ -388,38 +459,15 @@ mixin NavigationStateMixin on ChangeNotifier {
             onOpenArtist: (s) => openArtistPageFromSong(context, s),
             onSongUpdated: updateSongMetadataInPlace,
           ),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final curve = CurveTween(curve: Curves.easeOutCubic);
-            final fade = Tween<double>(begin: 0.0, end: 1.0).chain(curve);
-
-            // When returning to the miniplayer (reverse transition / pop),
-            // fade out smoothly without sliding down so the gradient doesn't
-            // slide down awkwardly while the Hero artwork flies back into place.
-            if (animation.status == AnimationStatus.reverse) {
-              return FadeTransition(
-                opacity: animation.drive(fade),
-                child: child,
-              );
-            }
-
-            final slide = Tween<Offset>(
-              begin: const Offset(0.0, 1.0),
-              end: Offset.zero,
-            ).chain(curve);
-
-            return SlideTransition(
-              position: animation.drive(slide),
-              child: FadeTransition(
-                opacity: animation.drive(fade),
-                child: child,
-              ),
-            );
-          },
+          initialArtworkBytes: cachedBytes,
         ),
       );
     } finally {
+      final wasStillActive = nowPlayingRouteActive;
       nowPlayingRouteActive = false;
-      _lastNowPlayingClosedAt = DateTime.now();
+      if (wasStillActive) {
+        _lastNowPlayingClosedAt = DateTime.now();
+      }
       FocusManager.instance.primaryFocus?.unfocus();
       SystemChannels.textInput.invokeMethod('TextInput.hide');
     }
@@ -447,7 +495,8 @@ mixin NavigationStateMixin on ChangeNotifier {
         .toList();
     albumSongs.sort(compareDiscAndTrack);
 
-    final isPushed = nowPlayingRouteActive;
+    dismissModalOverlaysForShellNavigation(context);
+    final shellContext = navigatorKey.currentContext ?? context;
 
     final albumPage = AlbumPage(
       player: playbackController.player,
@@ -459,25 +508,9 @@ mixin NavigationStateMixin on ChangeNotifier {
       onQueueChanged: (_) {},
       selectedTabIndex: selectedTabIndex,
       onNavigateTab: selectTab,
-      embeddedInHome: !isPushed,
-      onClose: () {
-        if (isPushed) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        } else {
-          popDetail();
-        }
-      },
-      onOpenNowPlaying: (s) {
-        if (nowPlayingRouteActive) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-            return;
-          }
-        }
-        openNowPlaying(context, s);
-      },
+      embeddedInHome: true,
+      onClose: popDetail,
+      onOpenNowPlaying: (s) => openNowPlaying(shellContext, s),
       onPlaySong: (s) async {
         final albumIndex = albumSongs.indexWhere((x) => x.id == s.id);
         if (albumIndex == -1) return;
@@ -490,24 +523,16 @@ mixin NavigationStateMixin on ChangeNotifier {
       },
     );
 
-    if (isPushed) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => albumPage,
-        ),
-      );
-    } else {
-      pushDetail(
-        DetailRouteEntry(
-          id: 'album_$targetKey',
-          title: albumTitle,
-          content: albumPage,
-          contextualSearchFilter: SearchFilter.tracks,
-          scopedSongs: albumSongs,
-          scopeLabel: albumTitle,
-        ),
-      );
-    }
+    pushDetail(
+      DetailRouteEntry(
+        id: 'album_$targetKey',
+        title: albumTitle,
+        content: albumPage,
+        contextualSearchFilter: SearchFilter.tracks,
+        scopedSongs: albumSongs,
+        scopeLabel: albumTitle,
+      ),
+    );
   }
 
   void openArtistPageFromSong(BuildContext context, SongModel song) {
@@ -594,7 +619,8 @@ mixin NavigationStateMixin on ChangeNotifier {
       albumKeyForAlbum[repId] = entry.key;
     }
 
-    final isPushed = nowPlayingRouteActive;
+    dismissModalOverlaysForShellNavigation(context);
+    final shellContext = navigatorKey.currentContext ?? context;
 
     final artistPage = ArtistPage(
       player: playbackController.player,
@@ -605,26 +631,10 @@ mixin NavigationStateMixin on ChangeNotifier {
       onQueueChanged: (_) {},
       selectedTabIndex: selectedTabIndex,
       onNavigateTab: selectTab,
-      embeddedInHome: !isPushed,
-      onClose: () {
-        if (isPushed) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        } else {
-          popDetail();
-        }
-      },
-      onOpenNowPlaying: (s) {
-        if (nowPlayingRouteActive) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-            return;
-          }
-        }
-        openNowPlaying(context, s);
-      },
-      onOpenAlbum: (s) => openAlbumPageFromSong(context, s),
+      embeddedInHome: true,
+      onClose: popDetail,
+      onOpenNowPlaying: (s) => openNowPlaying(shellContext, s),
+      onOpenAlbum: (s) => openAlbumPageFromSong(shellContext, s),
       onPlayAll: albums.isEmpty
           ? null
           : () async {
@@ -648,24 +658,16 @@ mixin NavigationStateMixin on ChangeNotifier {
             },
     );
 
-    if (isPushed) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => artistPage,
-        ),
-      );
-    } else {
-      pushDetail(
-        DetailRouteEntry(
-          id: 'artist_$target',
-          title: normalizedArtist,
-          content: artistPage,
-          contextualSearchFilter: SearchFilter.tracks,
-          scopedSongs: artistSongs,
-          scopeLabel: normalizedArtist,
-        ),
-      );
-    }
+    pushDetail(
+      DetailRouteEntry(
+        id: 'artist_$target',
+        title: normalizedArtist,
+        content: artistPage,
+        contextualSearchFilter: SearchFilter.tracks,
+        scopedSongs: artistSongs,
+        scopeLabel: normalizedArtist,
+      ),
+    );
   }
 
   void openComposerPageByName(BuildContext context, String composerName) {
@@ -739,7 +741,8 @@ mixin NavigationStateMixin on ChangeNotifier {
       albumKeyForAlbum[repId] = entry.key;
     }
 
-    final isPushed = nowPlayingRouteActive;
+    dismissModalOverlaysForShellNavigation(context);
+    final shellContext = navigatorKey.currentContext ?? context;
 
     final artistPage = ArtistPage(
       player: playbackController.player,
@@ -750,26 +753,10 @@ mixin NavigationStateMixin on ChangeNotifier {
       onQueueChanged: (_) {},
       selectedTabIndex: selectedTabIndex,
       onNavigateTab: selectTab,
-      embeddedInHome: !isPushed,
-      onClose: () {
-        if (isPushed) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        } else {
-          popDetail();
-        }
-      },
-      onOpenNowPlaying: (s) {
-        if (nowPlayingRouteActive) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-            return;
-          }
-        }
-        openNowPlaying(context, s);
-      },
-      onOpenAlbum: (s) => openAlbumPageFromSong(context, s),
+      embeddedInHome: true,
+      onClose: popDetail,
+      onOpenNowPlaying: (s) => openNowPlaying(shellContext, s),
+      onOpenAlbum: (s) => openAlbumPageFromSong(shellContext, s),
       onPlayAll: albums.isEmpty
           ? null
           : () async {
@@ -793,70 +780,39 @@ mixin NavigationStateMixin on ChangeNotifier {
             },
     );
 
-    if (isPushed) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => artistPage,
-        ),
-      );
-    } else {
-      pushDetail(
-        DetailRouteEntry(
-          id: 'composer_$target',
-          title: normalizedComposer,
-          content: artistPage,
-          contextualSearchFilter: SearchFilter.tracks,
-          scopedSongs: composerSongs,
-          scopeLabel: normalizedComposer,
-        ),
-      );
-    }
+    pushDetail(
+      DetailRouteEntry(
+        id: 'composer_$target',
+        title: normalizedComposer,
+        content: artistPage,
+        contextualSearchFilter: SearchFilter.tracks,
+        scopedSongs: composerSongs,
+        scopeLabel: normalizedComposer,
+      ),
+    );
   }
 
   void openGenrePage(BuildContext context, GenreStat genre) {
-    final isPushed = nowPlayingRouteActive;
+    dismissModalOverlaysForShellNavigation(context);
+    final shellContext = navigatorKey.currentContext ?? context;
 
     final genrePage = GenrePage(
       genre: genre,
-      embeddedInHome: !isPushed,
-      onClose: () {
-        if (isPushed) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        } else {
-          popDetail();
-        }
-      },
-      onOpenNowPlaying: (s) {
-        if (nowPlayingRouteActive) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-            return;
-          }
-        }
-        openNowPlaying(context, s);
-      },
-      onOpenAlbum: (s) => openAlbumPageFromSong(context, s),
-      onOpenArtist: (s) => openArtistPageFromSong(context, s),
+      embeddedInHome: true,
+      onClose: popDetail,
+      onOpenNowPlaying: (s) => openNowPlaying(shellContext, s),
+      onOpenAlbum: (s) => openAlbumPageFromSong(shellContext, s),
+      onOpenArtist: (s) => openArtistPageFromSong(shellContext, s),
     );
 
-    if (isPushed) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => genrePage,
-        ),
-      );
-    } else {
-      pushDetail(
-        DetailRouteEntry(
-          id: 'genre_${genre.name.toLowerCase()}',
-          title: genre.name,
-          content: genrePage,
-          contextualSearchFilter: SearchFilter.genres,
-        ),
-      );
-    }
+    pushDetail(
+      DetailRouteEntry(
+        id: 'genre_${genre.name.toLowerCase()}',
+        title: genre.name,
+        content: genrePage,
+        contextualSearchFilter: SearchFilter.genres,
+      ),
+    );
   }
 }
 

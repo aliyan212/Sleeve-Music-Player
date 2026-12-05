@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
+import '../../core/motion/app_motion.dart';
 import '../../data/models/app_tab.dart';
 import '../../dialogs/customize_tabs_dialog.dart';
 import '../../services/app_state_controller.dart';
@@ -293,10 +294,6 @@ class FloatingBottomDock extends StatelessWidget {
     return ListenableBuilder(
       listenable: SettingsService.instance,
       builder: (context, _) {
-        if (isSelectionMode && selectionDock != null) {
-          return selectionDock!;
-        }
-
         final reduceBlur = SettingsService.instance.reduceBlur;
         final hasSearchTabInPill = activeTabs.contains(AppTab.search);
         final showDetachedSearch =
@@ -382,7 +379,8 @@ class FloatingBottomDock extends StatelessWidget {
           ),
         );
 
-        return Column(
+        final Widget normalDock = Column(
+          key: const ValueKey<String>('normal_floating_dock'),
           mainAxisSize: MainAxisSize.min,
           children: [
             MiniPlayer(
@@ -400,8 +398,8 @@ class FloatingBottomDock extends StatelessWidget {
                 child: Row(
                   children: [
                     AnimatedSize(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
+                      duration: AppMotion.medium,
+                      curve: AppMotion.expressiveSpatial,
                       child: (showBackOrb && onBackPressed != null)
                           ? Padding(
                               padding: const EdgeInsets.only(right: 8),
@@ -435,6 +433,30 @@ class FloatingBottomDock extends StatelessWidget {
               ),
             ),
           ],
+        );
+
+        final Widget activeChild = (isSelectionMode && selectionDock != null)
+            ? KeyedSubtree(
+                key: const ValueKey<String>('selection_action_dock'),
+                child: selectionDock!,
+              )
+            : normalDock;
+
+        return AnimatedSwitcher(
+          duration: AppMotion.medium,
+          switchInCurve: AppMotion.emphasizedDecelerate,
+          switchOutCurve: AppMotion.emphasizedAccelerateSmooth,
+          transitionBuilder: (child, anim) {
+            final slide = Tween<Offset>(
+              begin: const Offset(0.0, 0.2),
+              end: Offset.zero,
+            ).animate(anim);
+            return FadeTransition(
+              opacity: anim,
+              child: SlideTransition(position: slide, child: child),
+            );
+          },
+          child: activeChild,
         );
       },
     );

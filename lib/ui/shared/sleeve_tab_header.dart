@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/motion/app_motion.dart';
 import '../../dialogs/customize_tabs_dialog.dart';
 import '../../pages/settings_page.dart';
 import '../../services/app_state_controller.dart';
@@ -62,7 +63,7 @@ class SleeveTabHeader extends StatelessWidget {
           onTap: () {
             Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => const SettingsPage()),
+              AppMotion.expressivePushRoute<void>(const SettingsPage()),
             );
           },
         ),

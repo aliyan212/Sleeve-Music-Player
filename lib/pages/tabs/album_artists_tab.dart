@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../../core/motion/app_motion.dart';
 import '../../services/app_state_controller.dart';
 import '../../data/models/album_stat.dart';
 import '../../ui/shared/bottom_bars_gutter.dart';
@@ -97,6 +98,7 @@ class _AlbumArtistsTabState extends State<AlbumArtistsTab> {
           },
           child: CustomScrollView(
             controller: _scrollController,
+            cacheExtent: 600,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SleeveTabHeader(title: viewMode.label),
@@ -166,28 +168,34 @@ class _AlbumArtistsTabState extends State<AlbumArtistsTab> {
 
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: cs.surfaceContainerLow,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          side: BorderSide(
-                            color: cs.outlineVariant.withValues(alpha: 0.35),
+                    child: Builder(
+                      builder: (cardContext) {
+                        return DecoratedBox(
+                          decoration: ShapeDecoration(
+                            color: cs.surfaceContainerLow,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: BorderSide(
+                                color: cs.outlineVariant.withValues(alpha: 0.35),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            if (viewMode == ArtistsViewMode.composers) {
-                              appState.openComposerPageByName(context, stat.name);
-                            } else {
-                              appState.openArtistPageByName(context, stat.name);
-                            }
-                          },
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                AppMotion.captureDetailOrigin(
+                                  cardContext,
+                                  borderRadius: 20.0,
+                                );
+                                if (viewMode == ArtistsViewMode.composers) {
+                                  appState.openComposerPageByName(context, stat.name);
+                                } else {
+                                  appState.openArtistPageByName(context, stat.name);
+                                }
+                              },
                           onLongPress: () {
                             HapticFeedback.mediumImpact();
                             _showArtistOptionsModal(context, appState, stat, viewMode);
@@ -272,9 +280,14 @@ class _AlbumArtistsTabState extends State<AlbumArtistsTab> {
                           ),
                         ),
                       ),
+                    );
+                      },
                     ),
                   );
-                }, childCount: artists.length),
+                },
+                  childCount: artists.length,
+                  addAutomaticKeepAlives: false,
+                ),
               ),
             buildBottomBarsGutter(context),
           ],

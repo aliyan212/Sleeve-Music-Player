@@ -129,7 +129,7 @@ class _LyricLineTileState extends State<LyricLineTile> {
         baseStyle: TextStyle(
           color: Colors.white,
           fontSize: baseFontSize,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w700,
           height: 1.38,
         ),
         onSeek: widget.onSeek,

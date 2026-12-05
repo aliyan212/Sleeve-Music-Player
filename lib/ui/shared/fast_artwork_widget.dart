@@ -88,13 +88,15 @@ Stream<ArtworkInvalidationEvent> get artworkInvalidationStream =>
     _artworkInvalidationController.stream;
 
 final ValueNotifier<int> artworkRevisionNotifier = ValueNotifier<int>(0);
+final ValueNotifier<ArtworkInvalidationEvent?> _lastInvalidationNotifier =
+    ValueNotifier<ArtworkInvalidationEvent?>(null);
 
 void notifyArtworkChanged([ArtworkInvalidationEvent? event]) {
+  final resolved = event ?? const ArtworkInvalidationEvent(clearAll: true);
   artworkRevisionNotifier.value++;
+  _lastInvalidationNotifier.value = resolved;
   if (!_artworkInvalidationController.isClosed) {
-    _artworkInvalidationController.add(
-      event ?? const ArtworkInvalidationEvent(clearAll: true),
-    );
+    _artworkInvalidationController.add(resolved);
   }
 }
 
@@ -223,6 +225,65 @@ Uint8List? peekCachedArtworkBytes(
 }
 
 final Map<String, Future<Uint8List?>> _inFlightArtwork = {};
+final Map<String, List<bool Function()?>> _inFlightDemanders = {};
+final OnAudioQuery _sharedAudioQuery = OnAudioQuery();
+
+/// LIFO concurrency scheduler capping simultaneous native MediaStore / embedded
+/// artwork decodes so rapid fling scrolling never floods the Binder threadpool
+/// or stalls the UI/raster threads, prioritizing the newest on-screen tiles.
+class _ArtworkLoadQueue {
+  static const int _maxConcurrent = 4;
+  int _active = 0;
+  final List<_QueuedArtworkTask> _pending = <_QueuedArtworkTask>[];
+
+  Future<Uint8List?> schedule(
+    Future<Uint8List?> Function() work, {
+    bool Function()? isStillNeeded,
+  }) {
+    final completer = Completer<Uint8List?>();
+    _pending.add(_QueuedArtworkTask(work, completer, isStillNeeded));
+    _pump();
+    return completer.future;
+  }
+
+  void _pump() {
+    while (_active < _maxConcurrent && _pending.isNotEmpty) {
+      // LIFO: serve the most recently visible tiles first during fast scroll.
+      final task = _pending.removeLast();
+      if (task.isStillNeeded != null && !task.isStillNeeded!()) {
+        task.completer.complete(null);
+        continue;
+      }
+      _active++;
+      task.work().then(
+        (bytes) {
+          _active--;
+          if (!task.completer.isCompleted) {
+            task.completer.complete(bytes);
+          }
+          _pump();
+        },
+        onError: (Object err, StackTrace st) {
+          _active--;
+          if (!task.completer.isCompleted) {
+            task.completer.complete(null);
+          }
+          _pump();
+        },
+      );
+    }
+  }
+}
+
+class _QueuedArtworkTask {
+  final Future<Uint8List?> Function() work;
+  final Completer<Uint8List?> completer;
+  final bool Function()? isStillNeeded;
+
+  _QueuedArtworkTask(this.work, this.completer, this.isStillNeeded);
+}
+
+final _ArtworkLoadQueue _artworkLoadQueue = _ArtworkLoadQueue();
 
 Future<Uint8List?> _extractAndroidEmbeddedArtwork(
   String filePath,
@@ -249,6 +310,7 @@ Future<Uint8List?> queryArtworkBytesCached(
   ArtworkType type = ArtworkType.AUDIO,
   int size = kThumbArtworkSize,
   int quality = 80,
+  bool Function()? isStillNeeded,
 }) async {
   final canonical = canonicalArtworkSize(size);
   final key = getArtworkKey(id, type, canonical);
@@ -256,51 +318,37 @@ Future<Uint8List?> queryArtworkBytesCached(
     return peekCachedArtworkBytesByKey(key, canonical);
   }
   if (_inFlightArtwork.containsKey(key)) {
+    (_inFlightDemanders[key] ??= <bool Function()?>[]).add(isStillNeeded);
     return _inFlightArtwork[key];
   }
 
-  final future = () async {
-    Uint8List? bytes;
+  final demanders = <bool Function()?>[isStillNeeded];
+  _inFlightDemanders[key] = demanders;
 
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-      bytes = await LocalAudioScanner.instance.getArtworkBytes(id, type: type);
-    } else {
-      // For untagged / flat-folder tracks on Android (e.g. inside /Download),
-      // bypass MediaStore's album_id-shared thumbnail cache and read ONLY the
-      // track's own embedded artwork so sibling files in the same dump folder
-      // never contaminate each other.
-      final isUntrustedAudio =
-          type == ArtworkType.AUDIO &&
-          !LocalAudioScanner.instance.isSongTrustedAlbum(id);
+  final future = _artworkLoadQueue.schedule(
+    isStillNeeded: () {
+      // Run if any caller did not supply a cancellation predicate or is still active.
+      for (final check in demanders) {
+        if (check == null || check()) return true;
+      }
+      return false;
+    },
+    () async {
+      Uint8List? bytes;
 
-      if (isUntrustedAudio) {
-        final path = LocalAudioScanner.instance.getSongPath(id);
-        if (path != null && path.isNotEmpty) {
-          bytes = await _extractAndroidEmbeddedArtwork(path, canonical, quality);
-        }
-        // Fallback to Dart tag reader only if native channel wasn't available
-        // (e.g. during unit/widget tests or unsupported containers).
-        if (bytes == null && path != null && path.isNotEmpty) {
-          bytes = await LocalAudioScanner.instance.getArtworkBytes(
-            id,
-            type: ArtworkType.AUDIO,
-          );
-        }
+      if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+        bytes = await LocalAudioScanner.instance.getArtworkBytes(id, type: type);
       } else {
-        try {
-          bytes = await OnAudioQuery().queryArtwork(
-            id,
-            type,
-            size: canonical,
-            quality: quality,
-          );
-        } catch (_) {}
+        // For untagged / flat-folder tracks on Android (e.g. inside /Download),
+        // bypass MediaStore's album_id-shared thumbnail cache and read ONLY the
+        // track's own embedded artwork so sibling files in the same dump folder
+        // never contaminate each other.
+        final isUntrustedAudio =
+            type == ArtworkType.AUDIO &&
+            !LocalAudioScanner.instance.isSongTrustedAlbum(id);
 
-        // If Android MediaStore had no artwork, attempt direct embedded/local fallback.
-        if (bytes == null || bytes.isEmpty) {
-          final path = type == ArtworkType.AUDIO
-              ? LocalAudioScanner.instance.getSongPath(id)
-              : null;
+        if (isUntrustedAudio) {
+          final path = LocalAudioScanner.instance.getSongPath(id);
           if (path != null && path.isNotEmpty) {
             bytes = await _extractAndroidEmbeddedArtwork(
               path,
@@ -308,22 +356,59 @@ Future<Uint8List?> queryArtworkBytesCached(
               quality,
             );
           }
-          if (bytes == null || bytes.isEmpty) {
+          // Fallback to Dart tag reader only if native channel wasn't available
+          // (e.g. during unit/widget tests or unsupported containers).
+          if (bytes == null && path != null && path.isNotEmpty) {
             bytes = await LocalAudioScanner.instance.getArtworkBytes(
               id,
-              type: type,
+              type: ArtworkType.AUDIO,
             );
+          }
+        } else {
+          try {
+            bytes = await _sharedAudioQuery.queryArtwork(
+              id,
+              type,
+              size: canonical,
+              quality: quality,
+            );
+          } catch (_) {}
+
+          // If Android MediaStore had no artwork, attempt direct embedded/local fallback.
+          if (bytes == null || bytes.isEmpty) {
+            final path = type == ArtworkType.AUDIO
+                ? LocalAudioScanner.instance.getSongPath(id)
+                : null;
+            if (path != null && path.isNotEmpty) {
+              bytes = await _extractAndroidEmbeddedArtwork(
+                path,
+                canonical,
+                quality,
+              );
+            }
+            if (bytes == null || bytes.isEmpty) {
+              bytes = await LocalAudioScanner.instance.getArtworkBytes(
+                id,
+                type: type,
+              );
+            }
           }
         }
       }
-    }
 
-    storeCachedArtworkBytesByKey(key, canonical, bytes);
-    _inFlightArtwork.remove(key);
-    return bytes;
-  }();
+      storeCachedArtworkBytesByKey(key, canonical, bytes);
+      _inFlightArtwork.remove(key);
+      return bytes;
+    },
+  );
 
   _inFlightArtwork[key] = future;
+  future.whenComplete(() {
+    if (identical(_inFlightArtwork[key], future)) {
+      _inFlightArtwork.remove(key);
+      _inFlightDemanders.remove(key);
+    }
+  });
   return future;
 }
 
@@ -363,17 +448,23 @@ class FastArtworkWidget extends StatefulWidget {
 
 class _FastArtworkWidgetState extends State<FastArtworkWidget> {
   Uint8List? _bytes;
-  StreamSubscription<ArtworkInvalidationEvent>? _invalidationSub;
 
   @override
   void initState() {
     super.initState();
-    _invalidationSub = artworkInvalidationStream.listen(_onInvalidated);
+    _lastInvalidationNotifier.addListener(_onInvalidationChanged);
     _bytes = peekCachedArtworkBytes(
       widget.id,
       type: widget.type,
       size: widget.size,
     );
+    if (_bytes == null && canonicalArtworkSize(widget.size) > 400) {
+      _bytes = peekCachedArtworkBytes(
+        widget.id,
+        type: widget.type,
+        size: kThumbArtworkSize,
+      );
+    }
     if (_bytes == null && widget.fallbackId != null && widget.fallbackId! > 0) {
       _bytes = peekCachedArtworkBytes(
         widget.fallbackId!,
@@ -386,13 +477,13 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
 
   @override
   void dispose() {
-    _invalidationSub?.cancel();
-    _invalidationSub = null;
+    _lastInvalidationNotifier.removeListener(_onInvalidationChanged);
     super.dispose();
   }
 
-  void _onInvalidated(ArtworkInvalidationEvent event) {
-    if (!mounted) return;
+  void _onInvalidationChanged() {
+    final event = _lastInvalidationNotifier.value;
+    if (event == null || !mounted) return;
     if (!event.affects(
       widget.id,
       widget.type,
@@ -444,6 +535,8 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
       type: widget.type,
       size: widget.size,
       quality: widget.quality,
+      isStillNeeded: () =>
+          mounted && getArtworkKey(widget.id, widget.type, widget.size) == key,
     ).then((bytes) {
       if (!mounted) return;
       if (getArtworkKey(widget.id, widget.type, widget.size) != key) return;
@@ -480,6 +573,10 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
           type: fbType,
           size: widget.size,
           quality: widget.quality,
+          isStillNeeded: () =>
+              mounted &&
+              widget.fallbackId != null &&
+              getArtworkKey(widget.fallbackId!, fbType, widget.size) == fbKey,
         ).then((fbBytes) {
           if (!mounted) return;
           if (getArtworkKey(widget.fallbackId!, fbType, widget.size) != fbKey) {

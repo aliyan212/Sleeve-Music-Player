@@ -23,7 +23,9 @@ import java.util.concurrent.Executors
 class MainActivity : AudioServiceActivity() {
 	private val channelName = "com.example.music_player/notifications"
 	private val mediaStoreChannelName = "com.example.music_player/media_store"
+	private val audioEffectsChannelName = "com.example.music_player/audio_effects"
 	private val artworkExecutor = Executors.newFixedThreadPool(2)
+	private var audioEffectsManager: AudioEffectsManager? = null
 
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
@@ -250,18 +252,39 @@ class MainActivity : AudioServiceActivity() {
 						val album = call.argument<String>("album")
 						val year = call.argument<Int>("year")
 						val track = call.argument<Int>("track")
+						val disc = call.argument<Int>("disc")
+						val trackTotal = call.argument<Int>("trackTotal")
+						val discTotal = call.argument<Int>("discTotal")
 						val genre = call.argument<String>("genre")
 						val composer = call.argument<String>("composer")
+
+						val encodedTrack = when {
+							track != null && track > 0 && disc != null && disc > 0 -> disc * 1000 + track
+							track != null && track > 0 -> track
+							else -> null
+						}
+						val cdTrackStr = when {
+							track != null && track > 0 && trackTotal != null && trackTotal > 0 -> "$track/$trackTotal"
+							track != null && track > 0 -> "$track"
+							else -> null
+						}
+						val discStr = when {
+							disc != null && disc > 0 && discTotal != null && discTotal > 0 -> "$disc/$discTotal"
+							disc != null && disc > 0 -> "$disc"
+							else -> null
+						}
 
 						val values = ContentValues().apply {
 							if (title != null) put(MediaStore.Audio.Media.TITLE, title)
 							if (artist != null) put(MediaStore.Audio.Media.ARTIST, artist)
 							if (album != null) put(MediaStore.Audio.Media.ALBUM, album)
 							if (year != null && year > 0) put(MediaStore.Audio.Media.YEAR, year)
-							if (track != null && track > 0) put(MediaStore.Audio.Media.TRACK, track)
+							if (encodedTrack != null) put(MediaStore.Audio.Media.TRACK, encodedTrack)
 							if (composer != null) put(MediaStore.Audio.Media.COMPOSER, composer)
-							if (genre != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-								put(MediaStore.Audio.Media.GENRE, genre)
+							if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+								if (genre != null) put(MediaStore.Audio.Media.GENRE, genre)
+								if (cdTrackStr != null) put(MediaStore.Audio.Media.CD_TRACK_NUMBER, cdTrackStr)
+								if (discStr != null) put(MediaStore.Audio.Media.DISC_NUMBER, discStr)
 							}
 							put(MediaStore.Audio.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000)
 						}
@@ -327,6 +350,14 @@ class MainActivity : AudioServiceActivity() {
 						}
 					}
 				}
+				"queryExtendedAudioMetadata" -> {
+					artworkExecutor.execute {
+						val map = queryExtendedAudioMetadataMap()
+						runOnUiThread {
+							result.success(map)
+						}
+					}
+				}
 				"rescanFile" -> {
 					val path = call.argument<String>("path")
 					if (path.isNullOrEmpty()) {
@@ -343,6 +374,95 @@ class MainActivity : AudioServiceActivity() {
 				else -> result.notImplemented()
 			}
 		}
+
+		val effectsManager = audioEffectsManager ?: AudioEffectsManager(this).also {
+			audioEffectsManager = it
+		}
+
+		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, audioEffectsChannelName).setMethodCallHandler { call, result ->
+			when (call.method) {
+				"getCapabilities" -> result.success(effectsManager.getCapabilities())
+				"getMonoState" -> result.success(effectsManager.isSystemMonoEnabled())
+				"setSystemMono" -> {
+					val enabled = call.argument<Boolean>("enabled") ?: false
+					result.success(effectsManager.setSystemMonoEnabled(enabled))
+				}
+				"openMonoAudioSettings" -> result.success(effectsManager.openMonoAudioSettings())
+				"attachSession" -> {
+					val id = call.argument<Int>("sessionId") ?: 0
+					result.success(effectsManager.attachSession(id))
+				}
+				"applyProfile" -> {
+					@Suppress("UNCHECKED_CAST")
+					val config = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+					result.success(effectsManager.applyProfile(config))
+				}
+				"release" -> {
+					effectsManager.releaseEffects()
+					result.success(true)
+				}
+				else -> result.notImplemented()
+			}
+		}
+	}
+
+	private fun queryExtendedAudioMetadataMap(): Map<String, Map<String, Any?>> {
+		val out = HashMap<String, Map<String, Any?>>()
+		val cols = mutableListOf(
+			MediaStore.Audio.Media._ID,
+			MediaStore.Audio.Media.TRACK,
+			MediaStore.Audio.Media.YEAR,
+			MediaStore.Audio.Media.ALBUM_ARTIST
+		)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			cols.add(MediaStore.Audio.Media.CD_TRACK_NUMBER)
+			cols.add(MediaStore.Audio.Media.DISC_NUMBER)
+		}
+		try {
+			contentResolver.query(
+				MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+				cols.toTypedArray(),
+				null,
+				null,
+				null
+			)?.use { cursor ->
+				val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+				val trackIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
+				val yearIdx = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+				val aaIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+				val cdTrackIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+					cursor.getColumnIndex(MediaStore.Audio.Media.CD_TRACK_NUMBER)
+				} else -1
+				val discIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+					cursor.getColumnIndex(MediaStore.Audio.Media.DISC_NUMBER)
+				} else -1
+
+				while (cursor.moveToNext()) {
+					if (idIdx < 0) continue
+					val id = cursor.getLong(idIdx)
+					val entry = HashMap<String, Any?>(5)
+					if (trackIdx >= 0 && !cursor.isNull(trackIdx)) {
+						entry["track"] = cursor.getInt(trackIdx)
+					}
+					if (yearIdx >= 0 && !cursor.isNull(yearIdx)) {
+						entry["year"] = cursor.getInt(yearIdx)
+					}
+					if (aaIdx >= 0 && !cursor.isNull(aaIdx)) {
+						entry["album_artist"] = cursor.getString(aaIdx)
+					}
+					if (cdTrackIdx >= 0 && !cursor.isNull(cdTrackIdx)) {
+						entry["cd_track_number"] = cursor.getString(cdTrackIdx)
+					}
+					if (discIdx >= 0 && !cursor.isNull(discIdx)) {
+						entry["disc_number"] = cursor.getString(discIdx)
+					}
+					if (entry.isNotEmpty()) {
+						out[id.toString()] = entry
+					}
+				}
+			}
+		} catch (_: Throwable) {}
+		return out
 	}
 
 	private fun extractEmbeddedArtworkBytes(
@@ -403,6 +523,8 @@ class MainActivity : AudioServiceActivity() {
 	}
 
 	override fun onDestroy() {
+		audioEffectsManager?.release()
+		audioEffectsManager = null
 		artworkExecutor.shutdownNow()
 		super.onDestroy()
 	}

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
+import '../core/motion/app_motion.dart';
 import '../ui/shared/app_empty_state.dart';
 import '../utils/format_utils.dart';
 import '../widgets/universal_song_tile.dart';
@@ -383,40 +384,82 @@ class _QueuePageState extends State<QueuePage> {
 
     return Scaffold(
       backgroundColor: bgColor,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton.filledTonal(
-          icon: Icon(Icons.close_rounded, color: cs.onSecondaryContainer),
-          style: IconButton.styleFrom(
-            backgroundColor: cs.secondaryContainer,
-          ),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          'Play Queue',
-          style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
-        ),
-        centerTitle: true,
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: cs.tertiaryContainer,
-                borderRadius: BorderRadius.circular(999),
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onVerticalDragStart: (_) {
+            InteractiveSheetRoute.of(context)?.startInteractiveDrag();
+          },
+          onVerticalDragUpdate: (details) {
+            final route = InteractiveSheetRoute.of(context);
+            if (route == null) return;
+            final h = MediaQuery.sizeOf(context).height;
+            route.updateInteractiveDrag(details.primaryDelta ?? 0.0, h);
+          },
+          onVerticalDragEnd: (details) {
+            final route = InteractiveSheetRoute.of(context);
+            if (route == null) return;
+            final h = MediaQuery.sizeOf(context).height;
+            final vy = details.primaryVelocity ?? 0.0;
+            if (route.dragProgress < 0.80 || vy > 420.0) {
+              HapticFeedback.lightImpact();
+            }
+            route.endInteractiveDrag(
+              velocityPxPerSec: vy,
+              viewportHeight: h,
+            );
+          },
+          child: AppBar(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            leading: IconButton.filledTonal(
+              icon: Icon(Icons.close_rounded, color: cs.onSecondaryContainer),
+              style: IconButton.styleFrom(
+                backgroundColor: cs.secondaryContainer,
               ),
-              child: Text(
+              onPressed: () => Navigator.pop(context),
+            ),
+            title: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 32,
+                  height: 3.5,
+                  margin: const EdgeInsets.only(bottom: 4),
+                  decoration: BoxDecoration(
+                    color: cs.outlineVariant.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Text(
+                  'Play Queue',
+                  style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            centerTitle: true,
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: cs.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
                 '${_queue.length} songs',
                 style: TextStyle(
                   color: cs.onTertiaryContainer,
                   fontWeight: FontWeight.w700,
                 ),
               ),
-            ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

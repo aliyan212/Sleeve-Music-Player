@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../core/motion/app_motion.dart';
 import '../data/models/album_stat.dart';
 import '../data/models/genre_stat.dart';
 import '../services/app_state_controller.dart';
@@ -352,27 +353,32 @@ class _GenrePageState extends State<GenrePage> {
                               itemCount: albums.length,
                               itemBuilder: (context, index) {
                                 final album = albums[index];
-                                return GestureDetector(
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    widget.onOpenAlbum(album.representativeSong);
-                                  },
-                                  child: Container(
-                                    width: 136,
-                                    margin: const EdgeInsets.symmetric(horizontal: 6),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        ClipRRect(
-                                          borderRadius: BorderRadius.circular(16),
-                                          child: FastArtworkWidget(
-                                            id: album.albumId,
-                                            type: ArtworkType.ALBUM,
-                                            size: kThumbArtworkSize,
-                                            animateTransition: false,
-                                            width: 136,
-                                            height: 136,
-                                            nullArtworkWidget: Container(
+                                return Builder(
+                                  builder: (cardContext) => GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      AppMotion.captureDetailOrigin(
+                                        cardContext,
+                                        borderRadius: 16.0,
+                                      );
+                                      widget.onOpenAlbum(album.representativeSong);
+                                    },
+                                    child: Container(
+                                      width: 136,
+                                      margin: const EdgeInsets.symmetric(horizontal: 6),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          ClipRRect(
+                                            borderRadius: BorderRadius.circular(16),
+                                            child: FastArtworkWidget(
+                                              id: album.albumId,
+                                              type: ArtworkType.ALBUM,
+                                              size: kThumbArtworkSize,
+                                              animateTransition: false,
+                                              width: 136,
+                                              height: 136,
+                                              nullArtworkWidget: Container(
                                               width: 136,
                                               height: 136,
                                               color: cs.surfaceContainerHighest,
@@ -406,12 +412,13 @@ class _GenrePageState extends State<GenrePage> {
                                       ],
                                     ),
                                   ),
-                                );
-                              },
-                            ),
+                                ),
+                              );
+                            },
                           ),
                         ),
-                      ],
+                      ),
+                    ],
                       const SliverToBoxAdapter(
                         child: SleeveSectionHeader(
                           title: 'Tracks',

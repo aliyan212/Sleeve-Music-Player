@@ -6,6 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import '../app_audio_handler.dart';
 import '../main.dart';
 import '../services/app_local_store.dart';
+import '../services/audio_effects_controller.dart';
 import '../services/loved_songs_service.dart';
 import '../services/settings_service.dart';
 
@@ -31,14 +32,29 @@ class _BootAppState extends State<BootApp> {
 
   Future<void> _init() async {
     try {
-      // Always allow the first frame to render; do not await long-running
-      // platform/plugin initialization in main().
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      await AppLocalStore.instance.init();
-      await LovedSongsService.instance.init();
-      await SettingsService.instance.init();
+      // Always allow the first frame to render; bound every startup call so
+      // a stalled platform service (e.g. Android MediaBrowserService rebind)
+      // can never trap the user on the "Starting…" screen.
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+      try {
+        await AppLocalStore.instance.init().timeout(const Duration(seconds: 3));
+      } catch (e) {
+        debugPrint('AppLocalStore init fallback: $e');
+      }
+      try {
+        await LovedSongsService.instance.init().timeout(const Duration(seconds: 3));
+      } catch (e) {
+        debugPrint('LovedSongsService init fallback: $e');
+      }
+      try {
+        await SettingsService.instance.init().timeout(const Duration(seconds: 3));
+      } catch (e) {
+        debugPrint('SettingsService init fallback: $e');
+      }
+      unawaited(AudioEffectsController.instance.init());
 
-      // Ensure audio_service initialization is only attempted once.
+      // Ensure audio_service initialization is bounded and recoverable.
       if (audioHandler == null) {
         if (kIsWeb ||
             defaultTargetPlatform == TargetPlatform.linux ||
@@ -46,20 +62,27 @@ class _BootAppState extends State<BootApp> {
             defaultTargetPlatform == TargetPlatform.macOS) {
           audioHandler = AppAudioHandler(playbackController.player);
         } else {
-          audioHandlerInitFuture ??= () async {
-            return await AudioService.init(
-              builder: () => AppAudioHandler(playbackController.player),
-              config: const AudioServiceConfig(
-                androidNotificationChannelId:
-                    'com.example.music_player.channel.audio.v2',
-                androidNotificationChannelName: 'Music playback',
-                androidNotificationOngoing: true,
-                androidStopForegroundOnPause: true,
-              ),
-            );
-          }();
+          try {
+            audioHandlerInitFuture ??= () async {
+              return await AudioService.init(
+                builder: () => AppAudioHandler(playbackController.player),
+                config: const AudioServiceConfig(
+                  androidNotificationChannelId:
+                      'com.example.music_player.channel.audio.v2',
+                  androidNotificationChannelName: 'Music playback',
+                  androidNotificationOngoing: true,
+                  androidStopForegroundOnPause: true,
+                ),
+              );
+            }();
 
-          audioHandler = await audioHandlerInitFuture! as AppAudioHandler;
+            audioHandler = await audioHandlerInitFuture!
+                .timeout(const Duration(seconds: 4)) as AppAudioHandler;
+          } catch (e) {
+            debugPrint('AudioService.init timed out/failed ($e); using local handler');
+            audioHandlerInitFuture = null;
+            audioHandler = AppAudioHandler(playbackController.player);
+          }
         }
       }
 
@@ -75,6 +98,7 @@ class _BootAppState extends State<BootApp> {
         _error = null;
       });
     } catch (e) {
+      audioHandlerInitFuture = null;
       if (!mounted) return;
       setState(() {
         _error = e;

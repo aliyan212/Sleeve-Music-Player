@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'album_page.dart';
 import 'now_playing_page.dart';
+import '../core/motion/app_motion.dart';
 import '../data/models/album_stat.dart';
 import '../dialogs/batch_tag_editor_dialog.dart';
 import '../services/app_state_controller.dart';
@@ -457,6 +458,7 @@ class _ArtistPageState extends State<ArtistPage> {
                     }
 
                     return CustomScrollView(
+                      key: PageStorageKey<String>('artist_${widget.artistName}'),
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
@@ -535,78 +537,84 @@ class _ArtistPageState extends State<ArtistPage> {
                                               albumIdentityKey(
                                                   a.representativeSong));
 
-                              return UniversalSongTile(
-                                artworkId: a.albumId,
-                                artworkType: ArtworkType.ALBUM,
-                                artworkSize: 54,
-                                artworkBorderRadius:
-                                    BorderRadius.circular(12),
-                                fallbackIcon: Icons.album_rounded,
-                                title: a.title,
-                                subtitle: meta,
-                                showMetaDuration: false,
-                                isCurrent: isThisAlbumPlaying,
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (isThisAlbumPlaying) ...[
+                              return Builder(
+                                builder: (cardContext) => UniversalSongTile(
+                                  artworkId: a.albumId,
+                                  artworkType: ArtworkType.ALBUM,
+                                  artworkSize: 54,
+                                  artworkBorderRadius:
+                                      BorderRadius.circular(12),
+                                  fallbackIcon: Icons.album_rounded,
+                                  title: a.title,
+                                  subtitle: meta,
+                                  showMetaDuration: false,
+                                  isCurrent: isThisAlbumPlaying,
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (isThisAlbumPlaying) ...[
+                                        Icon(
+                                          isAudioPlaying
+                                              ? Icons.graphic_eq_rounded
+                                              : Icons.pause_rounded,
+                                          color: cs.primary,
+                                          size: 18,
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Text(
+                                        formatPlaylistDuration(a.totalDurationMs),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: isThisAlbumPlaying
+                                                  ? cs.primary
+                                                  : cs.onSurfaceVariant,
+                                              fontWeight: isThisAlbumPlaying
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures()
+                                              ],
+                                            ),
+                                      ),
+                                      const SizedBox(width: 4),
                                       Icon(
-                                        isAudioPlaying
-                                            ? Icons.graphic_eq_rounded
-                                            : Icons.pause_rounded,
-                                        color: cs.primary,
+                                        Icons.chevron_right_rounded,
+                                        color: cs.onSurfaceVariant
+                                            .withValues(alpha: 0.5),
                                         size: 18,
                                       ),
-                                      const SizedBox(width: 8),
                                     ],
-                                    Text(
-                                      formatPlaylistDuration(a.totalDurationMs),
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            color: isThisAlbumPlaying
-                                                ? cs.primary
-                                                : cs.onSurfaceVariant,
-                                            fontWeight: isThisAlbumPlaying
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures()
-                                            ],
-                                          ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Icon(
-                                      Icons.chevron_right_rounded,
-                                      color: cs.onSurfaceVariant
-                                          .withValues(alpha: 0.5),
-                                      size: 18,
-                                    ),
-                                  ],
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 3.5,
+                                  ),
+                                  backgroundColor: isThisAlbumPlaying
+                                      ? cs.primaryContainer.withValues(
+                                          alpha: isDark ? 0.32 : 0.45)
+                                      : Colors.transparent,
+                                  borderColor: Colors.transparent,
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    AppMotion.captureDetailOrigin(
+                                      cardContext,
+                                      borderRadius: 16.0,
+                                    );
+                                    widget.onOpenAlbum(a.representativeSong);
+                                  },
+                                  onLongPress: () {
+                                    HapticFeedback.mediumImpact();
+                                    _showAlbumOptionsModal(context, a);
+                                  },
                                 ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                margin: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 3.5,
-                                ),
-                                backgroundColor: isThisAlbumPlaying
-                                    ? cs.primaryContainer.withValues(
-                                        alpha: isDark ? 0.32 : 0.45)
-                                    : Colors.transparent,
-                                borderColor: Colors.transparent,
-                                borderRadius: BorderRadius.circular(16),
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  widget.onOpenAlbum(a.representativeSong);
-                                },
-                                onLongPress: () {
-                                  HapticFeedback.mediumImpact();
-                                  _showAlbumOptionsModal(context, a);
-                                },
                               );
                             },
                             childCount: currentAlbums.length,

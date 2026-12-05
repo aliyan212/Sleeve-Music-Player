@@ -177,23 +177,20 @@ class LibraryTab extends StatelessWidget {
                   final song = songs[index];
                   final isSelected = selectedSongIds.contains(song.id);
 
-                  // 1. Push the listeners DOWN to the individual item level
+                  // 1. Push listener DOWN to the individual item level (single ValueListenableBuilder)
                   return ValueListenableBuilder<int?>(
                     valueListenable: controller.currentSongIdNotifier,
                     builder: (context, currentSongId, _) {
-                      return ValueListenableBuilder<int?>(
-                        valueListenable: controller.currentPlayIndexNotifier,
-                        builder: (context, currentPlayIndex, _) {
-                          final isCurrent = currentSongId != null
-                              ? currentSongId == song.id
-                              : currentPlayIndex == index;
+                      final isCurrent = currentSongId != null
+                          ? currentSongId == song.id
+                          : controller.currentPlayIndexNotifier.value == index;
 
-                          // 2. ONLY listen to the player state stream if THIS song is the active one!
-                          return StreamBuilder<PlayerState>(
-                            stream: (isCurrent && isVisible)
-                                ? controller.player.playerStateStream
-                                : null,
-                            builder: (context, snap) {
+                      // 2. ONLY listen to the player state stream if THIS song is the active one!
+                      return StreamBuilder<PlayerState>(
+                        stream: (isCurrent && isVisible)
+                            ? controller.player.playerStateStream
+                            : null,
+                        builder: (context, snap) {
                               final playing = isCurrent
                                   ? (snap.data?.playing ??
                                         controller.player.playing)
@@ -317,9 +314,11 @@ class LibraryTab extends StatelessWidget {
                         },
                       );
                     },
-                  );
-                }, childCount: songs.length),
-              ),
+                    childCount: songs.length,
+                    addAutomaticKeepAlives: false,
+                    addRepaintBoundaries: false,
+                  ),
+                ),
             buildBottomBarsGutter(context),
           ],
         ),

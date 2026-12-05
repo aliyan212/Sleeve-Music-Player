@@ -74,10 +74,15 @@ class AppStateController extends ChangeNotifier
   static const String _genresSortKey = "genres_sort_mode_v1";
   static const String _artistsViewModeKey = "artists_view_mode_v1";
 
+  static const MethodChannel _mediaStoreChannel =
+      MethodChannel('com.example.music_player/media_store');
+
   final Map<String, int> _lockedDateAddedByPath = {};
   final Map<int, int> _lockedDateAddedById = {};
   bool _dateAddedPreferencesLoaded = false;
   Timer? _lockedDateAddedPersistTimer;
+  Future<void>? _permissionLoadInFlight;
+  Future<void>? _musicLoadInFlight;
 
   static final RegExp _genreSplitRegex = RegExp(r'[/;]');
 
@@ -494,67 +499,83 @@ class AppStateController extends ChangeNotifier
   Future<void> ensureLibraryPermissionAndLoad({
     bool fromUserAction = false,
   }) async {
-    if (kIsWeb) {
-      permissionState = LibraryPermissionState.granted;
-    notifyListeners();
-      await loadSavedSortPreferences();
-      await loadIncludedFolders();
-      await loadExcludedFolders();
-      await _loadPlayHistory();
-      await loadUserPlaylists();
+    if (_permissionLoadInFlight != null) {
+      return _permissionLoadInFlight!;
+    }
+    final fut = _ensureLibraryPermissionAndLoadImpl(
+      fromUserAction: fromUserAction,
+    );
+    _permissionLoadInFlight = fut;
+    try {
+      await fut;
+    } finally {
+      if (identical(_permissionLoadInFlight, fut)) {
+        _permissionLoadInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _ensureLibraryPermissionAndLoadImpl({
+    bool fromUserAction = false,
+  }) async {
+    Future<void> loadPrefsAndMusic() async {
+      try {
+        await loadSavedSortPreferences().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try {
+        await loadIncludedFolders().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try {
+        await loadExcludedFolders().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try {
+        await _loadPlayHistory().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try {
+        await loadUserPlaylists().timeout(const Duration(seconds: 3));
+      } catch (_) {}
       await loadMusic();
+    }
+
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      permissionState = LibraryPermissionState.granted;
+      notifyListeners();
+      await loadPrefsAndMusic();
       return;
     }
 
-    if (defaultTargetPlatform != TargetPlatform.android) {
-      // Keep behavior simple for non-Android targets.
-      permissionState = LibraryPermissionState.granted;
-    notifyListeners();
-      await loadSavedSortPreferences();
-      await loadIncludedFolders();
-      await loadExcludedFolders();
-      await _loadPlayHistory();
-      await loadUserPlaylists();
-      await loadMusic();
-      return;
-    }
+    try {
+      final audioStatus = await Permission.audio.status
+          .timeout(const Duration(seconds: 5), onTimeout: () => PermissionStatus.denied);
+      final storageStatus = await Permission.storage.status
+          .timeout(const Duration(seconds: 5), onTimeout: () => PermissionStatus.denied);
 
-    final audioStatus = await Permission.audio.status;
-    final storageStatus = await Permission.storage.status;
-
-    final hasAccess = audioStatus.isGranted || storageStatus.isGranted;
-    if (hasAccess) {
-      if (true) {
+      final hasAccess = audioStatus.isGranted || storageStatus.isGranted;
+      if (hasAccess) {
         permissionState = LibraryPermissionState.granted;
-    notifyListeners();
+        notifyListeners();
+        await loadPrefsAndMusic();
+        return;
       }
-      await loadSavedSortPreferences();
-      await loadIncludedFolders();
-      await loadExcludedFolders();
-      await _loadPlayHistory();
-      await loadUserPlaylists();
-      await loadMusic();
-      return;
-    }
 
-    if (!fromUserAction) {
-      if (true) {
+      if (!fromUserAction) {
         permissionState = LibraryPermissionState.denied;
-    notifyListeners();
+        isLoading = false;
+        notifyListeners();
+        return;
       }
-      return;
-    }
 
-    // Ask only for the minimum necessary permissions.
-    final results = await <Permission>[
-      Permission.audio,
-      Permission.storage,
-    ].request();
-    final audioGranted = results[Permission.audio]?.isGranted ?? false;
-    final storageGranted = results[Permission.storage]?.isGranted ?? false;
-    final granted = audioGranted || storageGranted;
+      final results = await <Permission>[
+        Permission.audio,
+        Permission.storage,
+      ].request().timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => const <Permission, PermissionStatus>{},
+      );
+      final audioGranted = results[Permission.audio]?.isGranted ?? false;
+      final storageGranted = results[Permission.storage]?.isGranted ?? false;
+      final granted = audioGranted || storageGranted;
 
-    if (true) {
       final anyPermanent =
           (results[Permission.audio]?.isPermanentlyDenied ?? false) ||
           (results[Permission.storage]?.isPermanentlyDenied ?? false);
@@ -563,16 +584,21 @@ class AppStateController extends ChangeNotifier
           : (anyPermanent
                 ? LibraryPermissionState.permanentlyDenied
                 : LibraryPermissionState.denied);
-      
-    notifyListeners();
-    }
+      if (!granted) {
+        isLoading = false;
+      }
+      notifyListeners();
 
-    if (granted) {
-      await loadIncludedFolders();
-      await loadExcludedFolders();
-      await _loadPlayHistory();
-      await loadUserPlaylists();
-      await loadMusic();
+      if (granted) {
+        await loadPrefsAndMusic();
+      }
+    } catch (e) {
+      debugPrint('Error in ensureLibraryPermissionAndLoad: $e');
+      if (permissionState == LibraryPermissionState.unknown) {
+        permissionState = LibraryPermissionState.denied;
+      }
+      isLoading = false;
+      notifyListeners();
     }
   }
 
@@ -686,7 +712,67 @@ class AppStateController extends ChangeNotifier
     }
   }
 
+  Future<List<SongModel>> _enrichWithExtendedMediaStoreMetadata(
+    List<SongModel> rawSongs,
+  ) async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        rawSongs.isEmpty) {
+      return rawSongs;
+    }
+    try {
+      final ext = await _mediaStoreChannel
+          .invokeMapMethod<String, dynamic>('queryExtendedAudioMetadata')
+          .timeout(const Duration(seconds: 3));
+      if (ext == null || ext.isEmpty) return rawSongs;
+      return rawSongs.map((song) {
+        final rawExtra = ext[song.id.toString()];
+        if (rawExtra is! Map) return song;
+        final merged = Map<dynamic, dynamic>.from(song.getMap);
+        final cdTrack = rawExtra['cd_track_number']?.toString().trim();
+        final discNum = rawExtra['disc_number']?.toString().trim();
+        final extYear = (rawExtra['year'] as num?)?.toInt();
+        final extAlbumArtist = rawExtra['album_artist']?.toString().trim();
+        if (cdTrack != null && cdTrack.isNotEmpty) {
+          merged['cd_track_number'] = cdTrack;
+        }
+        if (discNum != null && discNum.isNotEmpty) {
+          merged['disc_number'] = discNum;
+        }
+        if ((merged['year'] == null || merged['year'] == 0) &&
+            extYear != null &&
+            extYear > 0) {
+          merged['year'] = extYear;
+        }
+        if ((merged['album_artist'] == null ||
+                merged['album_artist'].toString().trim().isEmpty) &&
+            extAlbumArtist != null &&
+            extAlbumArtist.isNotEmpty) {
+          merged['album_artist'] = extAlbumArtist;
+        }
+        return SongModel(merged);
+      }).toList(growable: false);
+    } catch (_) {
+      return rawSongs;
+    }
+  }
+
   Future<void> loadMusic() async {
+    if (_musicLoadInFlight != null) {
+      return _musicLoadInFlight!;
+    }
+    final fut = _loadMusicImpl();
+    _musicLoadInFlight = fut;
+    try {
+      await fut;
+    } finally {
+      if (identical(_musicLoadInFlight, fut)) {
+        _musicLoadInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _loadMusicImpl() async {
     isLoading = true;
     notifyListeners();
     clearArtworkCache();
@@ -695,18 +781,25 @@ class AppStateController extends ChangeNotifier
       List<AlbumModel> albums;
 
       if (!kIsWeb && defaultTargetPlatform != TargetPlatform.android) {
-        final result = await LocalAudioScanner.instance.scanMusic(
-          includedFolders: includedFolders,
-          excludedFolders: excludedFolders,
-        );
+        final result = await LocalAudioScanner.instance
+            .scanMusic(
+              includedFolders: includedFolders,
+              excludedFolders: excludedFolders,
+            )
+            .timeout(const Duration(seconds: 15));
         rawSongs = result.songs;
         albums = result.albums;
       } else {
-        rawSongs = await _audioQuery.querySongs(
-          uriType: UriType.EXTERNAL,
-          ignoreCase: true,
-        );
-        albums = await _audioQuery.queryAlbums();
+        rawSongs = await _audioQuery
+            .querySongs(
+              uriType: UriType.EXTERNAL,
+              ignoreCase: true,
+            )
+            .timeout(const Duration(seconds: 12));
+        albums = await _audioQuery
+            .queryAlbums()
+            .timeout(const Duration(seconds: 8), onTimeout: () => <AlbumModel>[]);
+        rawSongs = await _enrichWithExtendedMediaStoreMetadata(rawSongs);
       }
 
       LocalAudioScanner.instance.setDedicatedAlbumFolders(
@@ -750,22 +843,23 @@ class AppStateController extends ChangeNotifier
           includedFolders.toList(),
           SettingsService.instance.filterShortTracks,
         ),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       // Sort first, then build AudioSources ONCE (eliminates duplicate startup buildPlaylist).
       _controller.songs = processedSongs;
       songs = processedSongs;
-      await _controller.applySort(_controller.sortMode, forceBuildPlaylist: true);
+      await _controller
+          .applySort(_controller.sortMode, forceBuildPlaylist: true)
+          .timeout(const Duration(seconds: 8), onTimeout: () {});
       _controller.libraryPlaylist = _controller.currentPlaylist;
 
       songs = _controller.songs;
       recomputeAllData();
-      isLoading = false;
-      notifyListeners();
     } catch (e) {
       debugPrint('Error in loadMusic: $e');
+    } finally {
       isLoading = false;
-    notifyListeners();
+      notifyListeners();
     }
   }
 
@@ -875,63 +969,17 @@ class AppStateController extends ChangeNotifier
       return 'song_${s.id}';
     }
 
-    int discFromSongLocal(SongModel s) {
-      final v = s.getMap['disc_number'];
-      if (v is int && v > 0) return v;
-      if (v != null) {
-        final str = v.toString().trim();
-        final slash = str.indexOf('/');
-        final discStr = slash != -1 ? str.substring(0, slash).trim() : str;
-        final parsed = int.tryParse(discStr);
-        if (parsed != null && parsed > 0) return parsed;
-      }
-      final track = s.track ?? 0;
-      if (track >= 1000) return track ~/ 1000;
-      return 1;
-    }
-
-    int trackFromSongLocal(SongModel s) {
-      int t = s.track ?? 0;
-      if (t == 0) {
-        final v = s.getMap['track'];
-        if (v is int && v > 0) {
-          t = v;
-        } else if (v != null) {
-          final str = v.toString().trim();
-          final slash = str.indexOf('/');
-          final trackStr = slash != -1 ? str.substring(0, slash).trim() : str;
-          t = int.tryParse(trackStr) ?? 0;
-        }
-      }
-      if (t >= 1000) t = t % 1000;
-      return t;
-    }
-
-    int compareDiscAndTrackLocal(SongModel a, SongModel b) {
-      final ad = discFromSongLocal(a);
-      final bd = discFromSongLocal(b);
-      if (ad != bd) return ad.compareTo(bd);
-
-      final at = trackFromSongLocal(a);
-      final bt = trackFromSongLocal(b);
-      final finalAt = at == 0 ? 99999 : at;
-      final finalBt = bt == 0 ? 99999 : bt;
-      final tc = finalAt.compareTo(finalBt);
-      if (tc != 0) return tc;
-
-      final titleComp = compareSortStrings(a.title, b.title);
-      if (titleComp != 0) return titleComp;
-      return a.id.compareTo(b.id);
-    }
-
     final albumYearMap = <String, int>{};
+    final yearsByAlbumKey = <String, List<int>>{};
     for (final s in songs) {
       final key = albumKeyFor(s);
       final y = yearFromSong(s);
       if (y > 0) {
-        final cur = albumYearMap[key];
-        if (cur == null || y < cur) albumYearMap[key] = y;
+        (yearsByAlbumKey[key] ??= <int>[]).add(y);
       }
+    }
+    for (final entry in yearsByAlbumKey.entries) {
+      albumYearMap[entry.key] = computeAlbumYearFromYears(entry.value);
     }
 
     songs.sort((a, b) {
@@ -946,11 +994,7 @@ class AppStateController extends ChangeNotifier
       final keyA = albumKeyFor(a);
       final keyB = albumKeyFor(b);
       if (keyA == keyB) {
-        final trackComp = compareDiscAndTrackLocal(a, b);
-        if (trackComp != 0) return trackComp;
-        final titleComp = compareSortStrings(a.title, b.title);
-        if (titleComp != 0) return titleComp;
-        return a.id.compareTo(b.id);
+        return compareDiscAndTrack(a, b);
       }
 
       int yearA = albumYearMap[keyA] ?? 99999;
@@ -962,12 +1006,7 @@ class AppStateController extends ChangeNotifier
       int albumCompare = compareSortStrings(albumNameA, albumNameB);
       if (albumCompare != 0) return albumCompare;
 
-      final trackComp = compareDiscAndTrackLocal(a, b);
-      if (trackComp != 0) return trackComp;
-
-      final titleComp = compareSortStrings(a.title, b.title);
-      if (titleComp != 0) return titleComp;
-      return a.id.compareTo(b.id);
+      return compareDiscAndTrack(a, b);
     });
 
     return songs;

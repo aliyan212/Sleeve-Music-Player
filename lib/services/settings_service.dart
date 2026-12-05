@@ -27,6 +27,8 @@ class SettingsService extends ChangeNotifier {
   static const String _performanceProfileKey = 'performance_profile_v1';
   static const String _showAudioQualityBadgeKey = 'show_audio_quality_badge_v1';
   static const String _showInlineLyricsPreviewKey = 'show_inline_lyrics_preview_v1';
+  static const String _showNowPlayingQueueButtonKey = 'show_np_queue_button_v1';
+  static const String _showNowPlayingLyricsButtonKey = 'show_np_lyrics_button_v1';
   static const String _albumsGridViewKey = 'albums_grid_view_v1';
   static const String _detachedSearchOrbKey = 'detached_search_orb_v1';
 
@@ -36,6 +38,8 @@ class SettingsService extends ChangeNotifier {
   PerformanceProfile _performanceProfile = PerformanceProfile.smooth;
   bool _showAudioQualityBadge = false; // Opt-in per user preference
   bool _showInlineLyricsPreview = true;
+  bool _showNowPlayingQueueButton = true;
+  bool _showNowPlayingLyricsButton = true;
   bool _albumsGridView = false;
   bool _detachedSearchOrb = true;
 
@@ -52,6 +56,8 @@ class SettingsService extends ChangeNotifier {
 
   bool get showAudioQualityBadge => _showAudioQualityBadge;
   bool get showInlineLyricsPreview => _showInlineLyricsPreview;
+  bool get showNowPlayingQueueButton => _showNowPlayingQueueButton;
+  bool get showNowPlayingLyricsButton => _showNowPlayingLyricsButton;
   bool get albumsGridView => _albumsGridView;
   bool get detachedSearchOrb => _detachedSearchOrb;
 
@@ -69,6 +75,8 @@ class SettingsService extends ChangeNotifier {
 
     _showAudioQualityBadge = prefs.getBool(_showAudioQualityBadgeKey) ?? false;
     _showInlineLyricsPreview = prefs.getBool(_showInlineLyricsPreviewKey) ?? true;
+    _showNowPlayingQueueButton = prefs.getBool(_showNowPlayingQueueButtonKey) ?? true;
+    _showNowPlayingLyricsButton = prefs.getBool(_showNowPlayingLyricsButtonKey) ?? true;
     _albumsGridView = prefs.getBool(_albumsGridViewKey) ?? false;
     _detachedSearchOrb = prefs.getBool(_detachedSearchOrbKey) ?? true;
 
@@ -118,6 +126,22 @@ class SettingsService extends ChangeNotifier {
     _showInlineLyricsPreview = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_showInlineLyricsPreviewKey, value);
+    notifyListeners();
+  }
+
+  Future<void> setShowNowPlayingQueueButton(bool value) async {
+    if (_showNowPlayingQueueButton == value) return;
+    _showNowPlayingQueueButton = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_showNowPlayingQueueButtonKey, value);
+    notifyListeners();
+  }
+
+  Future<void> setShowNowPlayingLyricsButton(bool value) async {
+    if (_showNowPlayingLyricsButton == value) return;
+    _showNowPlayingLyricsButton = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_showNowPlayingLyricsButtonKey, value);
     notifyListeners();
   }
 

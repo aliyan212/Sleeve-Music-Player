@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../core/motion/app_motion.dart';
 import '../dialogs/batch_tag_editor_dialog.dart';
 import '../services/app_state_controller.dart';
 import '../services/playback_controller.dart';
@@ -25,21 +26,30 @@ class MyHomePage extends StatefulWidget {
   State<MyHomePage> createState() => _MyHomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
+class _MyHomePageState extends State<MyHomePage>
+    with SingleTickerProviderStateMixin {
   final AppStateController _appState = AppStateController.instance;
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<bool> _showSearchInAppBar = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _isVerticalDragActive = ValueNotifier<bool>(false);
   Offset? _pointerDownPos;
   late final PageController _pageController;
+  late final AnimationController _tabJumpFadeController;
   late int _lastRenderedTabIndex;
+  bool _hadDetailPages = false;
 
   @override
   void initState() {
     super.initState();
     playbackController.attachStreamListeners();
     _lastRenderedTabIndex = widget.initialTabIndex;
+    _hadDetailPages = _appState.hasDetailPages;
     _pageController = PageController(initialPage: widget.initialTabIndex);
+    _tabJumpFadeController = AnimationController(
+      vsync: this,
+      duration: AppMotion.fast,
+      value: 1.0,
+    );
     _appState.selectedTabIndex = widget.initialTabIndex;
     _appState.ensureLibraryPermissionAndLoad(fromUserAction: false);
     _appState.loadUserPlaylists();
@@ -51,6 +61,7 @@ class _MyHomePageState extends State<MyHomePage> {
   void dispose() {
     _appState.removeListener(_onAppStateChanged);
     _pageController.dispose();
+    _tabJumpFadeController.dispose();
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
     _showSearchInAppBar.dispose();
@@ -66,17 +77,31 @@ class _MyHomePageState extends State<MyHomePage> {
       _appState.selectedTabIndex = currentTarget;
     }
     if (_lastRenderedTabIndex != currentTarget) {
+      final delta = (currentTarget - _lastRenderedTabIndex).abs();
       _lastRenderedTabIndex = currentTarget;
       FocusManager.instance.primaryFocus?.unfocus();
       SystemChannels.textInput.invokeMethod('TextInput.hide');
       if (_pageController.hasClients && _pageController.page?.round() != currentTarget) {
-        _pageController.animateToPage(
-          currentTarget,
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
-        );
+        if (_hadDetailPages) {
+          // When dismissing a detail page directly to another tab, snap the
+          // underlying PageView immediately so the user never sees tabs
+          // whipping sideways underneath the exiting detail screen.
+          _pageController.jumpToPage(currentTarget);
+        } else if (delta > 1) {
+          // Distant tab tap: jump without whipping past unrelated intermediate
+          // tabs and play a clean Material 3 Expressive fade-through settle.
+          _pageController.jumpToPage(currentTarget);
+          _tabJumpFadeController.forward(from: 0.0);
+        } else {
+          _pageController.animateToPage(
+            currentTarget,
+            duration: AppMotion.tabSlide,
+            curve: AppMotion.expressiveSpatial,
+          );
+        }
       }
     }
+    _hadDetailPages = _appState.hasDetailPages;
     setState(() {});
   }
 
@@ -242,34 +267,36 @@ class _MyHomePageState extends State<MyHomePage> {
         child: ValueListenableBuilder<Widget?>(
           valueListenable: _appState.detailSelectionDock,
           builder: (context, detailDock, _) {
-            return FloatingBottomDock(
-              songs: _appState.songs,
-              currentIndex: playbackController.currentIndex,
-              onQueueChanged: (_) {},
-              onOpenNowPlaying: (song) => _appState.openNowPlaying(context, song),
-              selectedTabIndex: _appState.selectedTabIndex,
-              onNavigateTab: (index) {
-                if (_appState.selectedTabIndex == index &&
-                    !_appState.hasDetailPages &&
-                    index == _appState.activeTabs.indexOf(AppTab.songs) &&
-                    _scrollController.hasClients &&
-                    _scrollController.offset > 0) {
-                  _scrollController.animateTo(
-                    0,
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOutCubic,
-                  );
-                  return;
-                }
-                _appState.selectTab(index);
-              },
-              enableHero: true,
-              showBackOrb: _appState.hasDetailPages,
-              onBackPressed: _appState.popDetail,
-              onBackLongPressed: _appState.clearDetails,
-              onSearchPressed: _appState.openContextualSearch,
-              isSelectionMode: _appState.isSelectionMode || detailDock != null,
-              selectionDock: detailDock ?? _buildSelectionActionDock(context),
+            return RepaintBoundary(
+              child: FloatingBottomDock(
+                songs: _appState.songs,
+                currentIndex: playbackController.currentIndex,
+                onQueueChanged: (_) {},
+                onOpenNowPlaying: (song) => _appState.openNowPlaying(context, song),
+                selectedTabIndex: _appState.selectedTabIndex,
+                onNavigateTab: (index) {
+                  if (_appState.selectedTabIndex == index &&
+                      !_appState.hasDetailPages &&
+                      index == _appState.activeTabs.indexOf(AppTab.songs) &&
+                      _scrollController.hasClients &&
+                      _scrollController.offset > 0) {
+                    _scrollController.animateTo(
+                      0,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOutCubic,
+                    );
+                    return;
+                  }
+                  _appState.selectTab(index);
+                },
+                enableHero: false,
+                showBackOrb: _appState.hasDetailPages,
+                onBackPressed: _appState.popDetail,
+                onBackLongPressed: _appState.clearDetails,
+                onSearchPressed: _appState.openContextualSearch,
+                isSelectionMode: _appState.isSelectionMode || detailDock != null,
+                selectionDock: detailDock ?? _buildSelectionActionDock(context),
+              ),
             );
           },
         ),
@@ -365,53 +392,93 @@ class _MyHomePageState extends State<MyHomePage> {
                             }
                             return false;
                           },
-                          child: ValueListenableBuilder<bool>(
-                            valueListenable: _isVerticalDragActive,
-                            builder: (context, isVerticalDrag, _) {
-                              return PageView(
-                                controller: _pageController,
-                                physics: (_appState.isSelectionMode || isVerticalDrag)
-                                    ? const NeverScrollableScrollPhysics()
-                                    : const PageScrollPhysics(),
-                                onPageChanged: (index) {
-                                  _lastRenderedTabIndex = index;
-                                  FocusManager.instance.primaryFocus?.unfocus();
-                                  SystemChannels.textInput.invokeMethod('TextInput.hide');
-                                  if (_appState.selectedTabIndex != index) {
-                                    _appState.selectTab(index);
-                                  }
-                                },
-                                children: _appState.activeTabs.map(_buildTabChild).toList(),
+                          child: Builder(
+                            builder: (context) {
+                              final tabChildren =
+                                  _appState.activeTabs.map(_buildTabChild).toList(growable: false);
+                              return FadeTransition(
+                                opacity: CurvedAnimation(
+                                  parent: _tabJumpFadeController,
+                                  curve: AppMotion.emphasizedDecelerate,
+                                ),
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: _isVerticalDragActive,
+                                  builder: (context, isVerticalDrag, _) {
+                                    return PageView(
+                                      controller: _pageController,
+                                      physics: (_appState.isSelectionMode || isVerticalDrag)
+                                          ? const NeverScrollableScrollPhysics()
+                                          : const PageScrollPhysics(),
+                                      onPageChanged: (index) {
+                                        _lastRenderedTabIndex = index;
+                                        FocusManager.instance.primaryFocus?.unfocus();
+                                        SystemChannels.textInput.invokeMethod('TextInput.hide');
+                                        if (_appState.selectedTabIndex != index) {
+                                          _appState.selectTab(index);
+                                        }
+                                      },
+                                      children: tabChildren,
+                                    );
+                                  },
+                                ),
                               );
                             },
                           ),
                         ),
                       ),
                     ),
-                    PageTransitionSwitcher(
-                      reverse: !_appState.hasDetailPages,
-                      duration: const Duration(milliseconds: 280),
-                      transitionBuilder: (
-                        Widget child,
-                        Animation<double> primaryAnimation,
-                        Animation<double> secondaryAnimation,
-                      ) {
-                        return SharedAxisTransition(
-                          animation: primaryAnimation,
-                          secondaryAnimation: secondaryAnimation,
-                          transitionType: SharedAxisTransitionType.scaled,
-                          fillColor: Colors.transparent,
-                          child: child,
+                    Builder(
+                      builder: (context) {
+                        final kind = _appState.lastDetailTransition;
+                        final isNested = kind == DetailTransitionKind.nestedPush ||
+                            kind == DetailTransitionKind.nestedPop;
+                        final isTabSwitchExit =
+                            kind == DetailTransitionKind.tabSwitchExit;
+                        final isReverse = kind == DetailTransitionKind.nestedPop ||
+                            kind == DetailTransitionKind.detailToRoot ||
+                            isTabSwitchExit ||
+                            !_appState.hasDetailPages;
+                        final origin = _appState.activeDetailMorphOrigin;
+                        final cs = Theme.of(context).colorScheme;
+
+                        return PageTransitionSwitcher(
+                          reverse: isReverse,
+                          duration: isTabSwitchExit
+                              ? AppMotion.fast
+                              : (isReverse
+                                  ? AppMotion.detailClose
+                                  : AppMotion.detailOpen),
+                          transitionBuilder: (
+                            Widget child,
+                            Animation<double> primaryAnimation,
+                            Animation<double> secondaryAnimation,
+                          ) {
+                            return AppMotion.buildExpressiveDetailTransition(
+                              context: context,
+                              child: child,
+                              primaryAnimation: primaryAnimation,
+                              secondaryAnimation: secondaryAnimation,
+                              isNested: isNested,
+                              isReverse: isReverse,
+                              isTabSwitchExit: isTabSwitchExit,
+                              origin: origin,
+                            );
+                          },
+                          child: _appState.currentDetailEntry != null
+                              ? KeyedSubtree(
+                                  key: ValueKey<String>(
+                                    '${_appState.currentDetailEntry!.id}_${_appState.detailDepth}',
+                                  ),
+                                  child: ColoredBox(
+                                    color: cs.surface,
+                                    child: _appState.currentDetailEntry!.content,
+                                  ),
+                                )
+                              : const SizedBox.shrink(
+                                  key: ValueKey<String>('empty_detail'),
+                                ),
                         );
                       },
-                      child: _appState.currentDetailEntry != null
-                          ? KeyedSubtree(
-                              key: ValueKey<String>(
-                                '${_appState.currentDetailEntry!.id}_${_appState.detailDepth}',
-                              ),
-                              child: _appState.currentDetailEntry!.content,
-                            )
-                          : const SizedBox.shrink(key: ValueKey<String>('empty_detail')),
                     ),
                   ],
                 ),

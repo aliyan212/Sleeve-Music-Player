@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../../core/motion/app_motion.dart';
 import '../../data/models/genre_stat.dart';
 import '../../services/app_state_controller.dart';
 import '../../services/playback_controller.dart';
@@ -176,6 +177,7 @@ class _GenresTabState extends State<GenresTab> {
           },
           child: CustomScrollView(
             controller: _scrollController,
+            cacheExtent: 600,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               const SleeveTabHeader(title: 'Genres'),
@@ -211,24 +213,30 @@ class _GenresTabState extends State<GenresTab> {
 
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                      child: DecoratedBox(
-                        decoration: ShapeDecoration(
-                          color: cs.surfaceContainerLow,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.35),
+                      child: Builder(
+                        builder: (cardContext) {
+                          return DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: cs.surfaceContainerLow,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                                side: BorderSide(
+                                  color: cs.outlineVariant.withValues(alpha: 0.35),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              appState.openGenrePage(context, stat);
-                            },
+                            child: Material(
+                              type: MaterialType.transparency,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  AppMotion.captureDetailOrigin(
+                                    cardContext,
+                                    borderRadius: 20.0,
+                                  );
+                                  appState.openGenrePage(context, stat);
+                                },
                             onLongPress: () {
                               HapticFeedback.mediumImpact();
                               _showGenreOptionsModal(context, appState, stat);
@@ -294,10 +302,15 @@ class _GenresTabState extends State<GenresTab> {
                             ),
                           ),
                         ),
+                      );
+                        },
                       ),
                     );
-                  }, childCount: genres.length),
+                  },
+                  childCount: genres.length,
+                  addAutomaticKeepAlives: false,
                 ),
+              ),
               buildBottomBarsGutter(context),
             ],
           ),

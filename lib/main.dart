@@ -80,10 +80,10 @@ final appLifecycleObserver = AppLifecycleObserver();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Cap decoded bitmap memory for 3-6 GB RAM devices (e.g., Helio G series)
-  // to prevent GC stalls and Android LMK background kills.
-  PaintingBinding.instance.imageCache.maximumSize = 150;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 << 20; // 64 MB
+  // Cap decoded bitmap memory for 3-6 GB RAM devices while retaining enough
+  // warm thumbnails (~240) for instant reverse-scroll without re-decoding.
+  PaintingBinding.instance.imageCache.maximumSize = 240;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 80 << 20; // 80 MB
   if (!kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.linux ||
           defaultTargetPlatform == TargetPlatform.windows ||

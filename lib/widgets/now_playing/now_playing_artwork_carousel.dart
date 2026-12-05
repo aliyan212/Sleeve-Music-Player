@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
+import '../../core/motion/app_motion.dart';
 import '../../services/settings_service.dart';
 import '../../ui/shared/fast_artwork_widget.dart';
 import '../../ui/shared/snappy_artwork_scroll_physics.dart';
@@ -23,6 +25,9 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
     required this.artworkPulseController,
     required this.primaryColor,
     required this.alignment,
+    this.artworkFrameKey,
+    this.deferArtworkLoad = false,
+    this.cachedArtworkBytes,
   });
 
   final AudioPlayer player;
@@ -36,6 +41,9 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
   final AnimationController artworkPulseController;
   final Color? primaryColor;
   final Alignment alignment;
+  final GlobalKey? artworkFrameKey;
+  final bool deferArtworkLoad;
+  final Uint8List? cachedArtworkBytes;
 
   Widget _buildNowPlayingArtwork({required double side}) {
     return Container(
@@ -56,6 +64,25 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
   Widget _buildArtworkPageView({
     required double side,
   }) {
+    if (deferArtworkLoad) {
+      final bytes = cachedArtworkBytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(32),
+          child: Image.memory(
+            bytes,
+            width: side,
+            height: side,
+            fit: BoxFit.cover,
+            cacheWidth: 512,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+          ),
+        );
+      }
+      return _buildNowPlayingArtwork(side: side);
+    }
+
     if (sequence.isEmpty) {
       return _buildNowPlayingArtwork(side: side);
     }
@@ -105,6 +132,7 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
           width: side,
           height: side,
           keepOldArtwork: true,
+          animateTransition: false,
           nullArtworkWidget: Container(
             width: side,
             height: side,
@@ -119,18 +147,6 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
             ),
           ),
         );
-
-        if (!isFullscreen && songId == displayedSong.id) {
-          return Hero(
-            tag: 'now_playing_artwork_$songId',
-            createRectTween: (begin, end) =>
-                MaterialRectArcTween(begin: begin, end: end),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(32),
-              child: artworkWidget,
-            ),
-          );
-        }
 
         return ClipRRect(
           borderRadius: BorderRadius.circular(32),
@@ -150,10 +166,19 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
         final disablePulse = SettingsService.instance.disableArtworkPulse;
 
         final card = RepaintBoundary(
-          child: SizedBox(
-            width: side,
-            height: side,
-            child: Container(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: NowPlayingMorphAnchor.hideFullArtwork,
+            builder: (context, hidden, staticCard) {
+              return Opacity(
+                opacity: (!isFullscreen && hidden) ? 0.0 : 1.0,
+                child: staticCard,
+              );
+            },
+            child: SizedBox(
+              key: artworkFrameKey,
+              width: side,
+              height: side,
+              child: Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(32),
                 border: Border.all(
@@ -179,6 +204,7 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
               child: _buildArtworkPageView(
                 side: side,
               ),
+            ),
             ),
           ),
         );

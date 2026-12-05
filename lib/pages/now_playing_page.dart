@@ -4,6 +4,8 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../core/motion/app_motion.dart';
+
 import '../widgets/now_playing/now_playing_header.dart';
 import '../widgets/now_playing/now_playing_artwork_carousel.dart';
 import '../widgets/now_playing_lyrics_view.dart';
@@ -113,7 +115,12 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   bool _disableMotion = false;
   bool _fullscreenLandscape = false;
   bool _fullscreenControlsVisible = false;
-  final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(0.0);
+  final GlobalKey _fullArtworkKey = GlobalKey();
+  final GlobalKey _pageRootKey = GlobalKey();
+  bool _openingTransitionDone = false;
+  bool _deferredWorkStarted = false;
+  Animation<double>? _attachedRouteAnimation;
+  Timer? _openingFallbackTimer;
 
   List<int> _getEffectiveIndices() {
     if (widget.player.shuffleModeEnabled) {
@@ -181,6 +188,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   @override
   void initState() {
     super.initState();
+    NowPlayingMorphAnchor.isLyricsShowing = false;
     _displayedSong = widget.song;
     final cachedPalette = NowPlayingPage.paletteCache[_displayedSong.id];
     if (cachedPalette != null) {
@@ -241,7 +249,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       }
       final isPlaying =
           state.playing && state.processingState != ProcessingState.completed;
-      if (isPlaying) {
+      if (isPlaying && _openingTransitionDone) {
         if (!_artworkPulseController.isAnimating) {
           _artworkPulseController.repeat(reverse: true);
         }
@@ -252,22 +260,10 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       }
     });
 
-    if (widget.player.playing &&
-        widget.player.processingState != ProcessingState.completed &&
-        appIsForeground.value &&
-        !_disableMotion &&
-        !SettingsService.instance.disableArtworkPulse) {
-      _artworkPulseController.repeat(reverse: true);
-    }
-
-    _loadLyrics();
-    _scheduleArtworkBytesUpdate(_displayedSong.id, delay: Duration.zero);
-    if (cachedPalette == null) {
-      _schedulePaletteUpdate(
-        _displayedSong.id,
-        delay: Duration.zero,
-      );
-    }
+    // Defer lyrics I/O, high-res MediaStore artwork queries, palette isolate
+    // computation, and idle pulse/mesh animations until the opening morph
+    // finishes (see `_attachOpeningTransitionListener` in didChangeDependencies)
+    // so frame 0..25 stay locked at 60fps with zero mid-flight `setState`s.
 
     _indexSub = widget.player.currentIndexStream.listen((index) {
       if (!mounted) return;
@@ -426,50 +422,100 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     super.didChangeDependencies();
     final disable = MediaQuery.of(context).disableAnimations;
     _disableMotion = disable;
+    _attachOpeningTransitionListener();
+    _syncMotionControllers();
+  }
+
+  void _attachOpeningTransitionListener() {
+    final routeAnim =
+        NowPlayingMorphRoute.animationOf(context) ?? ModalRoute.of(context)?.animation;
+    if (identical(_attachedRouteAnimation, routeAnim)) return;
+    _attachedRouteAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _attachedRouteAnimation = routeAnim;
+
+    if (routeAnim == null || routeAnim.isCompleted) {
+      _beginPostOpenWork(canSetState: false);
+      return;
+    }
+
+    routeAnim.addStatusListener(_onRouteAnimationStatus);
+    _openingFallbackTimer?.cancel();
+    _openingFallbackTimer = Timer(const Duration(milliseconds: 520), () {
+      if (mounted) _beginPostOpenWork();
+    });
+  }
+
+  void _onRouteAnimationStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status == AnimationStatus.completed) {
+      _beginPostOpenWork();
+    } else if (status == AnimationStatus.reverse) {
+      if (_bgGradientController.isAnimating) _bgGradientController.stop();
+      if (_artworkPulseController.isAnimating) _artworkPulseController.stop();
+    }
+  }
+
+  void _beginPostOpenWork({bool canSetState = true}) {
+    _openingFallbackTimer?.cancel();
+    _openingFallbackTimer = null;
+    if (!_openingTransitionDone) {
+      if (canSetState && mounted) {
+        setState(() => _openingTransitionDone = true);
+      } else {
+        _openingTransitionDone = true;
+      }
+    }
+    if (!_deferredWorkStarted) {
+      _deferredWorkStarted = true;
+      _loadLyrics();
+      if (!hasCachedArtworkBytes(_displayedSong.id, size: kFullArtworkSize)) {
+        _scheduleArtworkBytesUpdate(_displayedSong.id, delay: Duration.zero);
+      }
+      if (!NowPlayingPage.paletteCache.containsKey(_displayedSong.id)) {
+        _schedulePaletteUpdate(_displayedSong.id, delay: Duration.zero);
+      }
+    }
     _syncMotionControllers();
   }
 
   void _syncMotionControllers() {
     if (!mounted) return;
     final shouldAnimateBg =
+        _openingTransitionDone &&
         appIsForeground.value &&
         !_disableMotion &&
         SettingsService.instance.animateMeshBackground;
     if (shouldAnimateBg) {
-      final route = ModalRoute.of(context);
-      if (route != null &&
-          route.animation != null &&
-          !route.animation!.isCompleted) {
-        route.animation!.addStatusListener((status) {
-          if (status == AnimationStatus.completed &&
-              mounted &&
-              appIsForeground.value &&
-              !_disableMotion &&
-              SettingsService.instance.animateMeshBackground) {
-            if (!_bgGradientController.isAnimating) {
-              _bgGradientController.repeat();
-            }
-          } else if (status == AnimationStatus.reverse && mounted) {
-            if (_bgGradientController.isAnimating) _bgGradientController.stop();
-          }
-        });
-      } else {
-        if (!_bgGradientController.isAnimating) _bgGradientController.repeat();
+      if (!_bgGradientController.isAnimating) {
+        _bgGradientController.repeat();
       }
     } else {
       if (_bgGradientController.isAnimating) _bgGradientController.stop();
     }
 
-    // Artwork pulse depends on player state; if disabled by profile or motion, stop.
-    if (!appIsForeground.value ||
-        _disableMotion ||
-        SettingsService.instance.disableArtworkPulse) {
+    final shouldPulse =
+        _openingTransitionDone &&
+        widget.player.playing &&
+        widget.player.processingState != ProcessingState.completed &&
+        appIsForeground.value &&
+        !_disableMotion &&
+        !SettingsService.instance.disableArtworkPulse;
+    if (shouldPulse) {
+      if (!_artworkPulseController.isAnimating) {
+        _artworkPulseController.repeat(reverse: true);
+      }
+    } else {
       if (_artworkPulseController.isAnimating) _artworkPulseController.stop();
     }
   }
 
   @override
   void dispose() {
+    NowPlayingMorphAnchor.isLyricsShowing = false;
+    _openingFallbackTimer?.cancel();
+    _openingFallbackTimer = null;
+    _attachedRouteAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _attachedRouteAnimation = null;
     _positionSub?.cancel();
     _positionSub = null;
 
@@ -498,7 +544,6 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     _activeLyricIndex.dispose();
     _lyricSyncClock.removeListener(_onLyricClockTick);
     _lyricSyncClock.dispose();
-    _dragOffsetNotifier.dispose();
     _portraitPageController.dispose();
     _fullscreenPageController.dispose();
 
@@ -536,6 +581,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       if (token != _artworkBytesToken) return;
       if (songId != _displayedSong.id) return;
       if (identical(_displayedArtworkBytes, bytes)) return;
+      NowPlayingMorphAnchor.updateArtworkBytes(songId, bytes);
       setState(() => _displayedArtworkBytes = bytes);
     } catch (_) {
       // Keep previously rendered artwork if fetch fails.
@@ -710,6 +756,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
         );
       }
     }
+    NowPlayingMorphAnchor.isLyricsShowing = show;
     setState(() {
       _showLyrics = show;
       if (show) {
@@ -938,12 +985,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   }
 
   double _alignmentForLine(int index) {
-    if (index < 0 || index >= _lrcLines.length) return 0.36;
-    final len = _lrcLines[index].content.trim().length;
-    if (len <= 36) return 0.36;
-    if (len <= 75) return 0.30;
-    if (len <= 120) return 0.25;
-    return 0.20;
+    // Keep a constant vertical focus anchor so transitioning between single-line
+    // and multi-line lyrics never jumps or bounces the scroll offset.
+    return 0.32;
   }
 
   void _scrollToActiveLine(int index) {
@@ -1000,6 +1044,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                         artworkPulseController: _artworkPulseController,
                                         primaryColor: _primaryColor,
                                         alignment: Alignment.center,
+                                        artworkFrameKey: _fullArtworkKey,
+                                        deferArtworkLoad: !_openingTransitionDone,
+                                        cachedArtworkBytes: _displayedArtworkBytes,
                                       ),
       lyricsView: NowPlayingLyricsView(
                                         rawLyrics: _rawLyrics,
@@ -1083,6 +1130,51 @@ class _NowPlayingPageState extends State<NowPlayingPage>
         : Colors.black.withValues(alpha: 0.08);
     final iconFgColor = isDark ? Colors.white : Colors.black87;
 
+    final morphAnim = NowPlayingMorphRoute.animationOf(context);
+
+    Widget morphChrome({
+      required Widget child,
+      required double start,
+      required double end,
+      double offsetY = 0.0,
+    }) {
+      if (morphAnim == null) return child;
+      return AnimatedBuilder(
+        animation: morphAnim,
+        child: child,
+        builder: (context, staticChild) {
+          final p = NowPlayingMorphRoute.progressOf(context);
+          final local = ((p - start) / (end - start)).clamp(0.0, 1.0);
+          final dy = offsetY * (1.0 - local);
+          if (local >= 0.999) return staticChild!;
+          return Opacity(
+            opacity: local,
+            child: dy.abs() > 0.2
+                ? Transform.translate(offset: Offset(0, dy), child: staticChild)
+                : staticChild,
+          );
+        },
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _fullscreenLandscape) return;
+      // Measure `_fullArtworkKey` relative to this page's root Scaffold so the
+      // exact final (0, 0)-relative artwork rect is captured accurately even on
+      // frame 1 while inside the expanding morph container.
+      NowPlayingMorphAnchor.updateFullArtworkRect(
+        _fullArtworkKey,
+        MediaQuery.sizeOf(context),
+        ancestorKey: _pageRootKey,
+      );
+      if (_displayedArtworkBytes != null) {
+        NowPlayingMorphAnchor.updateArtworkBytes(
+          _displayedSong.id,
+          _displayedArtworkBytes,
+        );
+      }
+    });
+
     final content = Column(
       children: [
                 SizedBox(
@@ -1097,7 +1189,11 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               ).viewPadding.top
                             : 42.0), // Safe fallback for S10+ and similar devices
                 ),
-                NowPlayingHeader(
+                morphChrome(
+                  start: 0.34,
+                  end: 0.86,
+                  offsetY: -14.0,
+                  child: NowPlayingHeader(
                   player: widget.player,
                   songs: widget.songs,
                   displayedSong: _displayedSong,
@@ -1123,6 +1219,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   onReloadDisplayedSongMetadata: _reloadDisplayedSongMetadata,
                   onLoadLyrics: _loadLyrics,
                 ),
+                ),
                 Expanded(
                   child: _fullscreenLandscape
                       ? _buildFullscreenLandscapeView(
@@ -1141,7 +1238,22 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               return GestureDetector(
                                 onTap: () => _setLyricsVisible(!_showLyrics),
                                 child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 400),
+                                  duration: AppMotion.detailTransition,
+                                  switchInCurve: AppMotion.emphasizedDecelerate,
+                                  switchOutCurve: AppMotion.emphasizedAccelerateSmooth,
+                                  transitionBuilder: (child, anim) {
+                                    final scale = Tween<double>(
+                                      begin: 0.96,
+                                      end: 1.0,
+                                    ).animate(anim);
+                                    return FadeTransition(
+                                      opacity: anim,
+                                      child: ScaleTransition(
+                                        scale: scale,
+                                        child: child,
+                                      ),
+                                    );
+                                  },
                                   child: _showLyrics
                                       ? NowPlayingLyricsView(
                                         rawLyrics: _rawLyrics,
@@ -1169,6 +1281,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                         artworkPulseController: _artworkPulseController,
                                         primaryColor: _primaryColor,
                                         alignment: Alignment.center,
+                                        artworkFrameKey: _fullArtworkKey,
+                                        deferArtworkLoad: !_openingTransitionDone,
+                                        cachedArtworkBytes: _displayedArtworkBytes,
                                       ),
                                 ),
                               );
@@ -1241,8 +1356,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                             }
 
                             Widget seekAndTime() {
-                              return ValueListenableBuilder<bool>(
-                                valueListenable: appIsForeground,
+                              return RepaintBoundary(
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: appIsForeground,
                                 builder: (context, isFg, _) {
                                   if (!isFg) {
                                     final position = widget.player.position;
@@ -1363,6 +1479,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                     },
                                   );
                                 },
+                                ),
                               );
                             }
 
@@ -1416,60 +1533,132 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                             }
 
                             Widget inlineLyricPreview() {
-                              if (_showLyrics ||
-                                  !_isSynced ||
-                                  _lrcLines.isEmpty ||
-                                  !SettingsService.instance.showInlineLyricsPreview) {
-                                return const SizedBox.shrink();
-                              }
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 10),
-                                child: GestureDetector(
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    _setLyricsVisible(true);
-                                  },
-                                  child: ValueListenableBuilder<int>(
-                                    valueListenable: _activeLyricIndex,
-                                    builder: (context, activeIdx, _) {
-                                      final safeIdx = activeIdx.clamp(0, _lrcLines.length - 1);
-                                      final text = _lrcLines[safeIdx].content.trim();
-                                      if (text.isEmpty) return const SizedBox.shrink();
-                                      return Container(
+                              if (_showLyrics) {
+                                // Always offer a 1-tap toggle back to artwork
+                                // in the exact same pill slot so lyrics opened
+                                // via the pill or artwork can always be closed
+                                // even when the header Lyrics button is hidden.
+                                return SizedBox(
+                                  height: 40,
+                                  child: Align(
+                                    alignment: Alignment.bottomCenter,
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _setLyricsVisible(false);
+                                      },
+                                      child: Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 14,
                                           vertical: 6,
                                         ),
                                         decoration: BoxDecoration(
                                           color: iconBgColor,
-                                          borderRadius: BorderRadius.circular(999),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
                                         ),
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             Icon(
-                                              Icons.lyrics_rounded,
+                                              Icons.image_rounded,
                                               size: 14,
                                               color: textColorSecondary,
                                             ),
                                             const SizedBox(width: 6),
-                                            Flexible(
-                                              child: Text(
-                                                text,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: textColor.withValues(alpha: 0.9),
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w600,
+                                            Text(
+                                              'Hide lyrics',
+                                              style: TextStyle(
+                                                color: textColor.withValues(
+                                                  alpha: 0.9,
                                                 ),
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
                                           ],
                                         ),
-                                      );
-                                    },
+                                      ),
+                                    ),
                                   ),
+                                );
+                              }
+                              if (!SettingsService.instance.showInlineLyricsPreview) {
+                                return const SizedBox.shrink();
+                              }
+                              // Reserve a constant slot height whenever inline
+                              // lyric preview is enabled so lyrics finishing
+                              // load after opening (or blank instrumental lines)
+                              // never shift the artwork container up and down.
+                              return SizedBox(
+                                height: 40,
+                                child: Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: (!_isSynced || _lrcLines.isEmpty)
+                                      ? const SizedBox.shrink()
+                                      : GestureDetector(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            _setLyricsVisible(true);
+                                          },
+                                          child: ValueListenableBuilder<int>(
+                                            valueListenable: _activeLyricIndex,
+                                            builder: (context, activeIdx, _) {
+                                              final safeIdx = activeIdx.clamp(
+                                                0,
+                                                _lrcLines.length - 1,
+                                              );
+                                              final text =
+                                                  _lrcLines[safeIdx].content.trim();
+                                              return AnimatedOpacity(
+                                                duration: const Duration(
+                                                  milliseconds: 180,
+                                                ),
+                                                opacity: text.isEmpty ? 0.0 : 1.0,
+                                                child: Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 14,
+                                                    vertical: 6,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: iconBgColor,
+                                                    borderRadius:
+                                                        BorderRadius.circular(999),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        Icons.lyrics_rounded,
+                                                        size: 14,
+                                                        color: textColorSecondary,
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Flexible(
+                                                        child: Text(
+                                                          text.isEmpty ? ' ' : text,
+                                                          maxLines: 1,
+                                                          overflow:
+                                                              TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            color: textColor
+                                                                .withValues(
+                                                              alpha: 0.9,
+                                                            ),
+                                                            fontSize: 12.5,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
                                 ),
                               );
                             }
@@ -1550,8 +1739,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                     HapticFeedback.selectionClick();
                                     Navigator.push(
                                       context,
-                                      MaterialPageRoute(
-                                        builder: (_) => QueuePage(
+                                      AppMotion.queueSheetRoute<void>(
+                                        QueuePage(
                                           player: widget.player,
                                           songs: widget.songs,
                                           currentIndex: widget.player.currentIndex ?? 0,
@@ -1609,45 +1798,55 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Expanded(child: artworkOrLyrics()),
-                                    inlineLyricPreview(),
-                                    const SizedBox(height: 18),
-                                    songMetaWithActions(titleSize: 22),
-                                    optionalAudioFormatBadge(),
-                                    const SizedBox(height: 20),
-                                    seekAndTime(),
-                                    const SizedBox(height: 18),
-                                    NowPlayingTransport(
-                                      player: widget.player,
-                                      isDark: isDark,
-                                      iconFgColor: iconFgColor,
-                                      accentColor:
-                                          _primaryColor ?? _secondaryColor,
-                                      onPlayPressed: () async {
-                                        final ok =
-                                            await ensureNotificationPermissionIfNeeded();
-                                        if (!ok && context.mounted) {
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            SnackBar(
-                                              content: const Text(
-                                                'Notifications are blocked, so the player notification can\'t be shown.',
-                                              ),
-                                              behavior:
-                                                  SnackBarBehavior.floating,
-                                              action: SnackBarAction(
-                                                label: 'Settings',
-                                                onPressed: () =>
-                                                    AndroidNotifications.openAppNotificationSettings(),
-                                              ),
-                                            ),
-                                          );
-                                        }
-                                        widget.player.play();
-                                      },
+                                    morphChrome(
+                                      start: 0.28,
+                                      end: 0.88,
+                                      offsetY: 26.0,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          inlineLyricPreview(),
+                                          const SizedBox(height: 18),
+                                          songMetaWithActions(titleSize: 22),
+                                          optionalAudioFormatBadge(),
+                                          const SizedBox(height: 20),
+                                          seekAndTime(),
+                                          const SizedBox(height: 18),
+                                          NowPlayingTransport(
+                                            player: widget.player,
+                                            isDark: isDark,
+                                            iconFgColor: iconFgColor,
+                                            accentColor:
+                                                _primaryColor ?? _secondaryColor,
+                                            onPlayPressed: () async {
+                                              final ok =
+                                                  await ensureNotificationPermissionIfNeeded();
+                                              if (!ok && context.mounted) {
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  SnackBar(
+                                                    content: const Text(
+                                                      'Notifications are blocked, so the player notification can\'t be shown.',
+                                                    ),
+                                                    behavior:
+                                                        SnackBarBehavior.floating,
+                                                    action: SnackBarAction(
+                                                      label: 'Settings',
+                                                      onPressed: () =>
+                                                          AndroidNotifications.openAppNotificationSettings(),
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                              widget.player.play();
+                                            },
+                                          ),
+                                          upNextPeekPill(),
+                                          const SizedBox(height: 20),
+                                        ],
+                                      ),
                                     ),
-                                    upNextPeekPill(),
-                                    const SizedBox(height: 20),
                                   ],
                                 ),
                               );
@@ -1727,6 +1926,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             );
 
     final scaffold = Scaffold(
+      key: _pageRootKey,
       backgroundColor: isDark
           ? (isOled ? Colors.black : const Color(0xFF101116))
           : cs.surface,
@@ -1755,34 +1955,33 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     );
 
     return GestureDetector(
+      onVerticalDragStart: (_) {
+        if (_fullscreenLandscape) return;
+        InteractiveSheetRoute.of(context)?.startInteractiveDrag();
+      },
       onVerticalDragUpdate: (details) {
         if (_fullscreenLandscape) return;
+        final route = InteractiveSheetRoute.of(context);
+        if (route == null) return;
         final delta = details.primaryDelta ?? 0.0;
-        if (delta > 0 || _dragOffsetNotifier.value > 0) {
-          final next = _dragOffsetNotifier.value + delta;
-          _dragOffsetNotifier.value = next < 0 ? 0.0 : next;
-        }
+        final h = MediaQuery.sizeOf(context).height;
+        route.updateInteractiveDrag(delta, h);
       },
       onVerticalDragEnd: (details) {
         if (_fullscreenLandscape) return;
-        if (_dragOffsetNotifier.value > 150 ||
-            (details.primaryVelocity ?? 0) > 400) {
+        final route = InteractiveSheetRoute.of(context);
+        if (route == null) return;
+        final h = MediaQuery.sizeOf(context).height;
+        final velocity = details.primaryVelocity ?? 0.0;
+        if (route.dragProgress < 0.80 || velocity > 420.0) {
           HapticFeedback.lightImpact();
-          Navigator.pop(context);
-        } else {
-          _dragOffsetNotifier.value = 0.0;
         }
+        route.endInteractiveDrag(
+          velocityPxPerSec: velocity,
+          viewportHeight: h,
+        );
       },
-      child: ValueListenableBuilder<double>(
-        valueListenable: _dragOffsetNotifier,
-        child: scaffold,
-        builder: (context, dy, staticScaffold) {
-          return Transform.translate(
-            offset: Offset(0, dy),
-            child: staticScaffold,
-          );
-        },
-      ),
+      child: scaffold,
     );
   }
 

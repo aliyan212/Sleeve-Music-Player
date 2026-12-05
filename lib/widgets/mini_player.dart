@@ -7,11 +7,13 @@ import 'dart:ui';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
 import '../android_notifications.dart';
+import '../core/motion/app_motion.dart';
 import '../main.dart';
 import '../pages/now_playing_page.dart';
 import '../pages/queue_page.dart';
@@ -81,20 +83,44 @@ class _MiniPlayerState extends State<MiniPlayer> {
         }
 
         final index = resolvedIndex;
-        if (index == null || index < 0 || index >= widget.songs.length) {
-          return const SizedBox.shrink();
-        }
+        final Widget content =
+            (index == null || index < 0 || index >= widget.songs.length)
+                ? const SizedBox.shrink(key: ValueKey<String>('mini_hidden'))
+                : MiniPlayerTile(
+                    key: const ValueKey<String>('mini_visible'),
+                    controller: widget.controller,
+                    song: widget.songs[index],
+                    songs: widget.songs,
+                    currentIndex: index,
+                    onTap: () => widget.onTap(widget.songs[index]),
+                    onDismiss: () {
+                      setState(() => _lastResolvedIndex = null);
+                      widget.controller.stop();
+                    },
+                    onQueueChanged: widget.onQueueChanged,
+                    enableHero: widget.enableHero,
+                  );
 
-        final song = widget.songs[index];
-        return MiniPlayerTile(
-          controller: widget.controller,
-          song: song,
-          songs: widget.songs,
-          currentIndex: index,
-          onTap: () => widget.onTap(song),
-          onDismiss: () => widget.controller.stop(),
-          onQueueChanged: widget.onQueueChanged,
-          enableHero: widget.enableHero,
+        return AnimatedSize(
+          duration: AppMotion.medium,
+          curve: AppMotion.expressiveSpatial,
+          alignment: Alignment.bottomCenter,
+          child: AnimatedSwitcher(
+            duration: AppMotion.medium,
+            switchInCurve: AppMotion.emphasizedDecelerate,
+            switchOutCurve: AppMotion.emphasizedAccelerateSmooth,
+            transitionBuilder: (child, anim) {
+              final slide = Tween<Offset>(
+                begin: const Offset(0.0, 0.35),
+                end: Offset.zero,
+              ).animate(anim);
+              return FadeTransition(
+                opacity: anim,
+                child: SlideTransition(position: slide, child: child),
+              );
+            },
+            child: content,
+          ),
         );
       },
     );
@@ -127,10 +153,14 @@ class MiniPlayerTile extends StatefulWidget {
   State<MiniPlayerTile> createState() => _MiniPlayerTileState();
 }
 
-class _MiniPlayerTileState extends State<MiniPlayerTile> {
+class _MiniPlayerTileState extends State<MiniPlayerTile>
+    with SingleTickerProviderStateMixin {
   static final LinkedHashMap<int, Color> _bgColorCache = LinkedHashMap<int, Color>();
   static const int _bgColorCacheMax = 40;
 
+  late final AnimationController _dragYController;
+  final GlobalKey _miniCardKey = GlobalKey();
+  final GlobalKey _miniArtworkKey = GlobalKey();
   Color? _bgColor;
   Uint8List? _artworkBytes;
   Timer? _colorDebounceTimer;
@@ -141,6 +171,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
   @override
   void initState() {
     super.initState();
+    _dragYController = AnimationController.unbounded(vsync: this, value: 0.0);
     final cachedColor = _bgColorCache[widget.song.id];
     if (cachedColor != null) {
       _bgColor = cachedColor;
@@ -170,6 +201,11 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
 
   @override
   void dispose() {
+    NowPlayingMorphAnchor.unregisterMiniKeys(
+      cardKey: _miniCardKey,
+      artworkKey: _miniArtworkKey,
+    );
+    _dragYController.dispose();
     _colorDebounceTimer?.cancel();
     _colorDebounceTimer = null;
     _artworkDebounceTimer?.cancel();
@@ -312,12 +348,22 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
     } catch (_) {}
   }
 
+  void _handleOpenNowPlaying() {
+    NowPlayingMorphAnchor.captureFromMiniPlayer(
+      cardKey: _miniCardKey,
+      artworkKey: _miniArtworkKey,
+      songId: widget.song.id,
+      artworkBytes: peekCachedArtworkBytes(widget.song.id, size: kFullArtworkSize) ??
+          _artworkBytes,
+    );
+    widget.onTap();
+  }
+
   void _openQueue() {
     Navigator.push(
       context,
-      PageRouteBuilder(
-        opaque: false,
-        pageBuilder: (context, animation, secondaryAnimation) => QueuePage(
+      AppMotion.queueSheetRoute<void>(
+        QueuePage(
           player: widget.controller.player,
           songs: widget.songs,
           currentIndex: widget.controller.currentIndex ?? 0,
@@ -326,21 +372,16 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
           },
           onQueueChanged: widget.onQueueChanged,
         ),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          return SlideTransition(
-            position: Tween(
-              begin: const Offset(0.0, 1.0),
-              end: Offset.zero,
-            ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
-            child: child,
-          );
-        },
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    NowPlayingMorphAnchor.registerMiniKeys(
+      cardKey: _miniCardKey,
+      artworkKey: _miniArtworkKey,
+    );
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     // Keep the mini player above system gesture/navigation areas.
@@ -446,15 +487,30 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
           );
 
     return GestureDetector(
+      onVerticalDragStart: (_) {
+        if (_dragYController.isAnimating) _dragYController.stop();
+      },
+      onVerticalDragUpdate: (details) {
+        final next = _dragYController.value + (details.primaryDelta ?? 0.0) * 0.65;
+        _dragYController.value = next.clamp(-28.0, 44.0);
+      },
       onVerticalDragEnd: (details) {
-        if (details.velocity.pixelsPerSecond.dy < -300) {
+        final dy = _dragYController.value;
+        final vy = details.velocity.pixelsPerSecond.dy;
+        if (vy < -280 || dy < -20) {
           // Swipe up - open now playing
           HapticFeedback.lightImpact();
-          widget.onTap();
-        } else if (details.velocity.pixelsPerSecond.dy > 300) {
+          _dragYController.value = 0.0;
+          _handleOpenNowPlaying();
+        } else if (vy > 320 || dy > 32) {
           // Swipe down - dismiss/stop
           HapticFeedback.lightImpact();
+          _dragYController.value = 0.0;
           widget.onDismiss();
+        } else if (dy != 0.0) {
+          _dragYController.animateWith(
+            SpringSimulation(AppMotion.expressiveSpring, dy, 0.0, vy / 1000.0),
+          );
         }
       },
       onHorizontalDragEnd: (details) {
@@ -478,7 +534,15 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
         }
       },
       onLongPress: _openQueue,
-      child: Container(
+      child: AnimatedBuilder(
+        animation: _dragYController,
+        builder: (context, tileChild) {
+          final dy = _dragYController.value;
+          return dy == 0.0
+              ? tileChild!
+              : Transform.translate(offset: Offset(0, dy), child: tileChild);
+        },
+        child: Container(
         height: 80,
         margin: EdgeInsets.fromLTRB(12, 0, 12, 6 + extraBottom),
         decoration: BoxDecoration(
@@ -492,6 +556,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
           ],
         ),
         child: ClipRRect(
+          key: _miniCardKey,
           borderRadius: BorderRadius.circular(24),
           child: Stack(
             fit: StackFit.expand,
@@ -514,13 +579,13 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
                             if (details.primaryVelocity != null &&
                                 details.primaryVelocity! < -180) {
                               HapticFeedback.lightImpact();
-                              widget.onTap();
+                              _handleOpenNowPlaying();
                             }
                           },
                           onScaleUpdate: (details) {
                             if (details.scale > 1.08) {
                               HapticFeedback.lightImpact();
-                              widget.onTap();
+                              _handleOpenNowPlaying();
                             }
                           },
                           child: Material(
@@ -528,7 +593,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
                             child: InkWell(
                               onTap: () {
                                 HapticFeedback.lightImpact();
-                                widget.onTap();
+                                _handleOpenNowPlaying();
                               },
                               borderRadius: BorderRadius.circular(24),
                               child: Padding(
@@ -537,42 +602,52 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
                                   children: [
                                     Builder(
                                       builder: (context) {
-                                        final artworkContainer = Container(
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(14),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(alpha: 0.3),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 2),
-                                              ),
-                                            ],
-                                          ),
-                                          child: ClipRRect(
-                                            borderRadius: BorderRadius.circular(14),
-                                            child: _artworkBytes != null
-                                                ? Image.memory(
-                                                    _artworkBytes!,
-                                                    width: 52,
-                                                    height: 52,
-                                                    cacheWidth: thumbCachePx,
-                                                    cacheHeight: thumbCachePx,
-                                                    fit: BoxFit.cover,
-                                                    gaplessPlayback: true,
-                                                    filterQuality: FilterQuality.low,
-                                                  )
-                                                : Container(
-                                                    width: 52,
-                                                    height: 52,
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.black12,
-                                                      borderRadius: BorderRadius.circular(14),
+                                        final artworkContainer = ValueListenableBuilder<bool>(
+                                          valueListenable: NowPlayingMorphAnchor.hideMiniArtwork,
+                                          builder: (context, hidden, artChild) {
+                                            return Opacity(
+                                              key: _miniArtworkKey,
+                                              opacity: hidden ? 0.0 : 1.0,
+                                              child: artChild,
+                                            );
+                                          },
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              borderRadius: BorderRadius.circular(14),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black.withValues(alpha: 0.3),
+                                                  blurRadius: 8,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(14),
+                                              child: _artworkBytes != null
+                                                  ? Image.memory(
+                                                      _artworkBytes!,
+                                                      width: 52,
+                                                      height: 52,
+                                                      cacheWidth: thumbCachePx,
+                                                      cacheHeight: thumbCachePx,
+                                                      fit: BoxFit.cover,
+                                                      gaplessPlayback: true,
+                                                      filterQuality: FilterQuality.low,
+                                                    )
+                                                  : Container(
+                                                      width: 52,
+                                                      height: 52,
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.black12,
+                                                        borderRadius: BorderRadius.circular(14),
+                                                      ),
+                                                      child: Icon(
+                                                        Icons.music_note,
+                                                        color: textColor,
+                                                      ),
                                                     ),
-                                                    child: Icon(
-                                                      Icons.music_note,
-                                                      color: textColor,
-                                                    ),
-                                                  ),
+                                            ),
                                           ),
                                         );
 
@@ -754,6 +829,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

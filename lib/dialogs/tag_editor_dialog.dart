@@ -413,6 +413,9 @@ class _TagEditorDialogState extends State<TagEditorDialog> {
       final expectedGenre = _genreController.text.trim();
       final expectedYear = _normalizeYear(int.tryParse(_yearController.text.trim()));
       final expectedTrack = _normalizeTrack(int.tryParse(_trackController.text.trim()));
+      final expectedTrackTotal = _normalizeTrack(int.tryParse(_trackTotalController.text.trim()));
+      final expectedDisc = _normalizeTrack(int.tryParse(_discNumberController.text.trim()));
+      final expectedDiscTotal = _normalizeTrack(int.tryParse(_discTotalController.text.trim()));
 
       final updatedMap = Map<dynamic, dynamic>.from(widget.song.getMap);
       final originalAdded = AppStateController.instance.dateAddedForSong(widget.song);
@@ -427,7 +430,25 @@ class _TagEditorDialogState extends State<TagEditorDialog> {
       if (expectedComposer.isNotEmpty) updatedMap['composer'] = expectedComposer;
       if (expectedGenre.isNotEmpty) updatedMap['genre'] = expectedGenre;
       if (expectedYear != null && expectedYear > 0) updatedMap['year'] = expectedYear;
-      if (expectedTrack != null && expectedTrack > 0) updatedMap['track'] = expectedTrack;
+      if (expectedTrack != null && expectedTrack > 0) {
+        updatedMap['track'] = (expectedDisc != null && expectedDisc > 0)
+            ? expectedDisc * 1000 + expectedTrack
+            : expectedTrack;
+        updatedMap['cd_track_number'] = (expectedTrackTotal != null && expectedTrackTotal > 0)
+            ? '$expectedTrack/$expectedTrackTotal'
+            : '$expectedTrack';
+      }
+      if (expectedTrackTotal != null && expectedTrackTotal > 0) {
+        updatedMap['track_total'] = expectedTrackTotal;
+      }
+      if (expectedDisc != null && expectedDisc > 0) {
+        updatedMap['disc_number'] = (expectedDiscTotal != null && expectedDiscTotal > 0)
+            ? '$expectedDisc/$expectedDiscTotal'
+            : '$expectedDisc';
+      }
+      if (expectedDiscTotal != null && expectedDiscTotal > 0) {
+        updatedMap['disc_total'] = expectedDiscTotal;
+      }
 
       final updatedSong = SongModel(updatedMap);
       final isTrustedAlbum = AlbumArtPolicy.isTrustedAlbum(updatedSong);

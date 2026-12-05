@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../core/motion/app_motion.dart';
 import '../../services/app_state_controller.dart';
 import '../../services/settings_service.dart';
 import '../../data/models/album_stat.dart';
@@ -71,12 +72,35 @@ class _AlbumsTabState extends State<AlbumsTab> {
         albumsSort == AlbumsSort.mostTracks ||
         albumsSort == AlbumsSort.leastTracks;
 
+    const gridHorizontalPadding = 14.0;
+    const gridVerticalPadding = 6.0;
+    const gridMaxCrossAxisExtent = 210.0;
+    const gridCrossAxisSpacing = 12.0;
+    const gridMainAxisSpacing = 12.0;
+    const gridChildAspectRatio = 0.78;
+
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final gridCrossAxisExtent =
+        (viewportWidth - gridHorizontalPadding * 2).clamp(120.0, 4000.0);
+    // Match Flutter's SliverGridDelegateWithMaxCrossAxisExtent layout math
+    // so the alphabetical scrubber maps row offsets identically in grid view.
+    final gridCrossAxisCount =
+        (gridCrossAxisExtent / (gridMaxCrossAxisExtent + gridCrossAxisSpacing))
+            .ceil()
+            .clamp(1, 20);
+    final usableCrossAxisExtent =
+        gridCrossAxisExtent - gridCrossAxisSpacing * (gridCrossAxisCount - 1);
+    final tileCrossAxisExtent = usableCrossAxisExtent / gridCrossAxisCount;
+    final gridRowStride =
+        (tileCrossAxisExtent / gridChildAspectRatio) + gridMainAxisSpacing;
+
     return AlphabeticalBubbleScroller(
       scrollController: _scrollController,
       itemCount: albums.length,
-      headerHeight: 144.0,
-      itemHeight: 86.0,
-      sortKey: albumsSort,
+      headerHeight: isGrid ? (144.0 + gridVerticalPadding) : 144.0,
+      itemHeight: isGrid ? gridRowStride : 86.0,
+      crossAxisCount: isGrid ? gridCrossAxisCount : 1,
+      sortKey: (albumsSort, isGrid),
       isNumericSort: isNumeric,
       sectionKeyOf: (index) {
         final a = albums[index];
@@ -98,6 +122,7 @@ class _AlbumsTabState extends State<AlbumsTab> {
       },
       child: CustomScrollView(
         controller: _scrollController,
+        cacheExtent: 600,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
             const SleeveTabHeader(title: 'Albums'),
@@ -152,24 +177,30 @@ class _AlbumsTabState extends State<AlbumsTab> {
                         : '$artist • $tracks tracks';
 
                     return RepaintBoundary(
-                      child: DecoratedBox(
-                        decoration: ShapeDecoration(
-                          color: cs.surfaceContainerLow,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.30),
+                      child: Builder(
+                        builder: (cardContext) {
+                          return DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: cs.surfaceContainerLow,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                                side: BorderSide(
+                                  color: cs.outlineVariant.withValues(alpha: 0.30),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(18),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              appState.openAlbumPageFromSong(context, song);
-                            },
+                            child: Material(
+                              type: MaterialType.transparency,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(18),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  AppMotion.captureDetailOrigin(
+                                    cardContext,
+                                    borderRadius: 18.0,
+                                  );
+                                  appState.openAlbumPageFromSong(context, song);
+                                },
                             onLongPress: () {
                               HapticFeedback.mediumImpact();
                               _showAlbumOptionsModal(
@@ -238,9 +269,15 @@ class _AlbumsTabState extends State<AlbumsTab> {
                             ),
                           ),
                         ),
-                      ),
-                    );
-                  }, childCount: albums.length),
+                      );
+                    },
+                  ),
+                );
+              },
+                childCount: albums.length,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: false,
+              ),
                 ),
               )
             else
@@ -261,24 +298,30 @@ class _AlbumsTabState extends State<AlbumsTab> {
 
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: cs.surfaceContainerLow,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          side: BorderSide(
-                            color: cs.outlineVariant.withValues(alpha: 0.35),
+                    child: Builder(
+                      builder: (cardContext) {
+                        return DecoratedBox(
+                          decoration: ShapeDecoration(
+                            color: cs.surfaceContainerLow,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: BorderSide(
+                                color: cs.outlineVariant.withValues(alpha: 0.35),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            appState.openAlbumPageFromSong(context, song);
-                          },
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                AppMotion.captureDetailOrigin(
+                                  cardContext,
+                                  borderRadius: 20.0,
+                                );
+                                appState.openAlbumPageFromSong(context, song);
+                              },
                           onLongPress: () {
                             HapticFeedback.mediumImpact();
                             _showAlbumOptionsModal(
@@ -363,9 +406,14 @@ class _AlbumsTabState extends State<AlbumsTab> {
                           ),
                         ),
                       ),
+                    );
+                      },
                     ),
                   );
-                }, childCount: albums.length),
+                },
+                  childCount: albums.length,
+                  addAutomaticKeepAlives: false,
+                ),
               ),
             buildBottomBarsGutter(context),
           ],

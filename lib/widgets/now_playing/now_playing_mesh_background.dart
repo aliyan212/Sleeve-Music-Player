@@ -196,7 +196,9 @@ class _MeshBlobPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _MeshBlobPainter old) =>
-      old.t != t ||
+      // 14s ambient cycle quantized to ~30fps: visually identical smooth drift
+      // while cutting full-screen GPU fragment shader fill-rate by 50-75%.
+      (old.t * 420).round() != (t * 420).round() ||
       old.c1 != c1 ||
       old.c2 != c2 ||
       old.c3 != c3 ||

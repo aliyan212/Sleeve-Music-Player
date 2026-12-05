@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/models/user_playlist.dart';
 import '../../dialogs/playlist_dialogs.dart';
+import '../../main.dart';
 import '../../pages/playlist_page.dart';
 import '../../widgets/search/app_search_view.dart';
 import '../app_local_store.dart';
@@ -30,6 +31,7 @@ mixin PlaylistManagementMixin on ChangeNotifier {
     String? scopeLabel,
   });
   void closeInlineDetail();
+  void dismissModalOverlaysForShellNavigation(BuildContext context);
   int get selectedTabIndex;
   void selectTab(int index);
   bool get nowPlayingRouteActive;
@@ -454,7 +456,8 @@ mixin PlaylistManagementMixin on ChangeNotifier {
 
   void openUserPlaylistPage(BuildContext context, UserPlaylist playlist) {
     final playlistId = playlist.id;
-    final isPushed = nowPlayingRouteActive;
+    dismissModalOverlaysForShellNavigation(context);
+    final shellContext = navigatorKey.currentContext ?? context;
     final songMap = {for (final s in songs) s.id: s};
     final playlistSongs = playlist.songIds
         .map((id) => songMap[id])
@@ -470,25 +473,9 @@ mixin PlaylistManagementMixin on ChangeNotifier {
       onQueueChanged: (_) {},
       selectedTabIndex: selectedTabIndex,
       onNavigateTab: selectTab,
-      embeddedInHome: !isPushed,
-      onClose: () {
-        if (isPushed) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        } else {
-          closeInlineDetail();
-        }
-      },
-      onOpenNowPlaying: (s) {
-        if (nowPlayingRouteActive) {
-          if (context.mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-            return;
-          }
-        }
-        openNowPlaying(context, s);
-      },
+      embeddedInHome: true,
+      onClose: closeInlineDetail,
+      onOpenNowPlaying: (s) => openNowPlaying(shellContext, s),
       playFromQueue: (songs, initialIndex) async {
         await playbackController.playFromQueue(songs, initialIndex: initialIndex);
       },
@@ -510,22 +497,14 @@ mixin PlaylistManagementMixin on ChangeNotifier {
       },
     );
 
-    if (isPushed) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => page,
-        ),
-      );
-    } else {
-      showInlineDetail(
-        page,
-        id: 'playlist_$playlistId',
-        title: playlist.name,
-        contextualSearchFilter: SearchFilter.tracks,
-        scopedSongs: playlistSongs,
-        scopeLabel: playlist.name,
-      );
-    }
+    showInlineDetail(
+      page,
+      id: 'playlist_$playlistId',
+      title: playlist.name,
+      contextualSearchFilter: SearchFilter.tracks,
+      scopedSongs: playlistSongs,
+      scopeLabel: playlist.name,
+    );
   }
 
   void reorderUserPlaylists(int oldIndex, int newIndex) {

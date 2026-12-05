@@ -60,6 +60,7 @@ class _WordSyncedLyricLineState extends State<WordSyncedLyricLine> {
   String _lastContent = '';
   TextStyle? _lastStyle;
   TextDirection _lastDirection = TextDirection.ltr;
+  TextScaler _lastTextScaler = TextScaler.noScaling;
 
   @override
   void dispose() {
@@ -68,12 +69,17 @@ class _WordSyncedLyricLineState extends State<WordSyncedLyricLine> {
     super.dispose();
   }
 
-  void _ensureLayout(double maxWidth, TextDirection textDirection) {
+  void _ensureLayout(
+    double maxWidth,
+    TextDirection textDirection,
+    TextScaler textScaler,
+  ) {
     if (_unsungPainter != null &&
         (_lastMaxWidth - maxWidth).abs() < 0.5 &&
         _lastContent == widget.line.content &&
         _lastStyle == widget.baseStyle &&
-        _lastDirection == textDirection) {
+        _lastDirection == textDirection &&
+        _lastTextScaler == textScaler) {
       return;
     }
 
@@ -110,12 +116,14 @@ class _WordSyncedLyricLineState extends State<WordSyncedLyricLine> {
       text: TextSpan(text: widget.line.content, style: unsungStyle),
       textAlign: widget.textAlign,
       textDirection: textDirection,
+      textScaler: textScaler,
     )..layout(minWidth: maxWidth, maxWidth: maxWidth);
 
     final sung = TextPainter(
       text: TextSpan(text: widget.line.content, style: sungStyle),
       textAlign: widget.textAlign,
       textDirection: textDirection,
+      textScaler: textScaler,
     )..layout(minWidth: maxWidth, maxWidth: maxWidth);
 
     final boxes = <_WordLayoutBox>[];
@@ -147,6 +155,7 @@ class _WordSyncedLyricLineState extends State<WordSyncedLyricLine> {
     _lastContent = widget.line.content;
     _lastStyle = widget.baseStyle;
     _lastDirection = textDirection;
+    _lastTextScaler = textScaler;
   }
 
   void _handleTapUp(TapUpDetails details) {
@@ -171,12 +180,13 @@ class _WordSyncedLyricLineState extends State<WordSyncedLyricLine> {
   @override
   Widget build(BuildContext context) {
     final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width - 72;
-        _ensureLayout(maxWidth, textDirection);
+        _ensureLayout(maxWidth, textDirection, textScaler);
 
         final size = Size(maxWidth, (_sungPainter?.height ?? 32.0) + 4.0);
 

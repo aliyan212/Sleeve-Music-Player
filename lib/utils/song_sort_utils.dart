@@ -54,11 +54,27 @@ int compareStrings(String a, String b) {
 }
 
 
+final _leadingDigitsRegex = RegExp(r'\d+');
+
+int _parseLeadingPositiveInt(dynamic raw) {
+  if (raw == null) return 0;
+  if (raw is int) return raw > 0 ? raw : 0;
+  final str = raw.toString().trim();
+  if (str.isEmpty) return 0;
+  final slash = str.indexOf('/');
+  final head = (slash != -1 ? str.substring(0, slash) : str).trim();
+  final direct = int.tryParse(head);
+  if (direct != null && direct > 0) return direct;
+  final match = _leadingDigitsRegex.firstMatch(head);
+  if (match == null) return 0;
+  return int.tryParse(match.group(0)!) ?? 0;
+}
+
 int yearFromSong(SongModel s) {
   final map = s.getMap;
   dynamic v = map["year"];
   if (v == null || v == 0 || v == '0') {
-    v = map["date"] ?? map["recording_time"];
+    v = map["date"] ?? map["recording_time"] ?? map["original_year"];
   }
   if (v == null) return 0;
   if (v is int && v > 0) return v;
@@ -70,44 +86,44 @@ int yearFromSong(SongModel s) {
   return int.tryParse(match.group(0)!) ?? 0;
 }
 
+/// Returns the 1-based disc number for [s].
+///
+/// Prefers explicit `disc_number` (stripping any `/total` suffix such as `"1/2"`),
+/// then falls back to MediaStore's `disc * 1000 + track` encoding (ignoring
+/// malformed values > 50 discs), and normalizes untagged songs to disc `1` so
+/// songs with `"1/1"` disc tags and untagged songs sort identically.
 int discFromSong(SongModel s) {
-  final v = s.getMap['disc_number'];
-  if (v is int && v > 0) return v;
-  if (v != null) {
-    final str = v.toString().trim();
-    final slash = str.indexOf('/');
-    final discStr = slash != -1 ? str.substring(0, slash).trim() : str;
-    final parsed = int.tryParse(discStr);
-    if (parsed != null && parsed > 0) return parsed;
-  }
-  // Fallback: Check if track has disc encoded (e.g. 1001 for disc 1, track 1)
+  final explicit = _parseLeadingPositiveInt(s.getMap['disc_number']);
+  if (explicit > 0 && explicit <= 50) return explicit;
+
   final t = s.track ?? 0;
-  if (t >= 1000) return t ~/ 1000;
-  return 0;
+  if (t >= 1000) {
+    final encodedDisc = t ~/ 1000;
+    if (encodedDisc > 0 && encodedDisc <= 50) return encodedDisc;
+  }
+  return 1;
 }
 
+/// Returns the 1-based track number for [s] (or `0` if unavailable).
+///
+/// Prefers MediaStore's `cd_track_number` string (e.g. `"3/12"` -> `3`) so
+/// files with track/disc totals never drop to `0` when MediaStore's integer
+/// `TRACK` column fails to parse or encodes disc totals unexpectedly.
 int trackFromSong(SongModel s) {
+  final cdTrack = _parseLeadingPositiveInt(s.getMap['cd_track_number']);
+  if (cdTrack > 0) return cdTrack >= 1000 ? cdTrack % 1000 : cdTrack;
+
   int t = s.track ?? 0;
-  if (t == 0) {
-    final v = s.getMap['track'];
-    if (v is int && v > 0) {
-      t = v;
-    } else if (v != null) {
-      final str = v.toString().trim();
-      final slash = str.indexOf('/');
-      final trackStr = slash != -1 ? str.substring(0, slash).trim() : str;
-      t = int.tryParse(trackStr) ?? 0;
-    }
+  if (t <= 0) {
+    t = _parseLeadingPositiveInt(s.getMap['track']);
   }
   if (t >= 1000) return t % 1000;
-  return t;
+  return t > 0 ? t : 0;
 }
 
 int compareDiscAndTrack(SongModel a, SongModel b) {
-  var ad = discFromSong(a);
-  var bd = discFromSong(b);
-  if (ad == 0) ad = 1;
-  if (bd == 0) bd = 1;
+  final ad = discFromSong(a);
+  final bd = discFromSong(b);
   if (ad != bd) return ad.compareTo(bd);
 
   final at = trackFromSong(a);
