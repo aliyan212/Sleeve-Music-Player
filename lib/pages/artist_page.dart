@@ -483,7 +483,8 @@ class _ArtistPageState extends State<ArtistPage> {
                               type: ArtworkType.ALBUM,
                               width: 148,
                               height: 148,
-                              size: kThumbArtworkSize,
+                              size: kFullArtworkSize,
+                              quality: 90,
                               artworkFit: BoxFit.cover,
                               nullArtworkWidget: Container(
                                 width: 148,

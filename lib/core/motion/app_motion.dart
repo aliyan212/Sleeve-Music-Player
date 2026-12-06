@@ -1,9 +1,9 @@
-import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 /// Damped physical spring curve implementing Material 3 Expressive motion.
 class ExpressiveSpringCurve extends Curve {
@@ -852,16 +852,17 @@ class AppMotion {
         }
 
         // Underlying page behavior during nested push/pop (e.g. ArtistPage
-        // receding softly while AlbumPage enters, and smoothly rising back as
-        // AlbumPage glides off).
+        // receding softly while AlbumPage enters, and staying crisp underneath
+        // as AlbumPage sweeps left on close so strictly the swept area reveals it).
         if (isNested) {
           final isUnderlyingPage =
               (!isReverse && isExiting) || (isReverse && !isExiting);
           if (isUnderlyingPage) {
-            final recede = isExiting
-                ? expressivePageEnterCurve.transform(rawSecondary)
-                : (1.0 - expressivePageExitCurve.transform(rawPrimary))
-                    .clamp(0.0, 1.0);
+            // On nestedPop (closing Album back to Artist), keep ArtistPage
+            // full-scale & crisp so the left-sweeping Album progressively
+            // uncovers it dynamically without whole-screen dim fade.
+            if (isReverse) return staticChild!;
+            final recede = expressivePageEnterCurve.transform(rawSecondary);
             if (recede <= 0.001) return staticChild!;
             final outScale = lerpDouble(1.0, 0.95, recede)!;
             return Stack(
@@ -882,11 +883,10 @@ class AppMotion {
         }
 
         // EXITING (Closing) — dynamic curtain/sweep reveal!
-        // The full-width opaque detail page sweeps all the way down (or right
-        // for nested) at 100% opacity so ONLY the uncovered area above/left of
-        // its sweeping edge progressively reveals the underlying page as it
-        // slides away, with a soft trailing edge shadow attached right behind
-        // the sweeping border.
+        // Root detail pages sweep all the way DOWN (`Offset(0, +exit)`).
+        // Nested detail pages (e.g. Album opened from Artist) sweep all the
+        // way LEFT (`Offset(-exit, 0)`), revealing the underlying page
+        // progressively in the newly uncovered strip behind the moving edge.
         if (isExiting) {
           final exit = expressivePageExitCurve.transform(rawSecondary);
           final edgeShadowAlpha = (1.0 - exit).clamp(0.0, 1.0);
@@ -895,18 +895,20 @@ class AppMotion {
             builder: (context, constraints) {
               final w = constraints.maxWidth;
               final h = constraints.maxHeight;
-              final sweepOffset = isNested ? w * exit : h * exit;
               const shadowExtent = 44.0;
+              final nestedRightEdge = w * (1.0 - exit);
+              final rootTopEdge = h * exit;
 
               return Stack(
                 fit: StackFit.expand,
                 children: [
                   // Soft leading-edge shadow cast directly onto the newly
-                  // revealed strip right above (or left of) the sweeping edge.
-                  if (edgeShadowAlpha > 0.01 && sweepOffset > 1.0)
+                  // revealed strip right behind the sweeping edge.
+                  if (edgeShadowAlpha > 0.01 &&
+                      (isNested ? exit > 0.005 : rootTopEdge > 1.0))
                     Positioned(
-                      left: isNested ? sweepOffset - shadowExtent : 0.0,
-                      top: isNested ? 0.0 : sweepOffset - shadowExtent,
+                      left: isNested ? nestedRightEdge : 0.0,
+                      top: isNested ? 0.0 : rootTopEdge - shadowExtent,
                       width: isNested ? shadowExtent : w,
                       height: isNested ? h : shadowExtent,
                       child: IgnorePointer(
@@ -919,23 +921,30 @@ class AppMotion {
                               end: isNested
                                   ? Alignment.centerRight
                                   : Alignment.bottomCenter,
-                              colors: [
-                                Colors.transparent,
-                                Colors.black.withValues(
-                                  alpha: 0.22 * edgeShadowAlpha,
-                                ),
-                              ],
+                              colors: isNested
+                                  ? [
+                                      Colors.black.withValues(
+                                        alpha: 0.22 * edgeShadowAlpha,
+                                      ),
+                                      Colors.transparent,
+                                    ]
+                                  : [
+                                      Colors.transparent,
+                                      Colors.black.withValues(
+                                        alpha: 0.22 * edgeShadowAlpha,
+                                      ),
+                                    ],
                             ),
                           ),
                         ),
                       ),
                     ),
-                  // Full-width, 100% opaque sweeping sheet — masks everything
-                  // below/right of the sweep line so the underlying page only
-                  // appears in the region already swept past.
+                  // Full-size, 100% opaque sweeping sheet — masks everything
+                  // on its covered side so the underlying page only appears
+                  // in the region already swept past.
                   FractionalTranslation(
                     translation:
-                        isNested ? Offset(exit, 0.0) : Offset(0.0, exit),
+                        isNested ? Offset(-exit, 0.0) : Offset(0.0, exit),
                     child: staticChild,
                   ),
                 ],
@@ -1098,6 +1107,323 @@ class AppMotion {
           },
         );
       },
+    );
+  }
+}
+
+/// Interactive 1-to-1 drag-to-dismiss wrapper for in-shell detail pages
+/// (Albums, Artists, Genres, and Playlists).
+///
+/// - For root detail pages ([Axis.vertical]), pulling downward when the page's
+///   primary scroll view is at the top sweeps the opaque page 1-to-1 downward
+///   with a trailing edge shadow, progressively revealing the tab behind it.
+/// - For nested detail pages ([Axis.horizontal], e.g. Album opened from Artist),
+///   swiping left sweeps the opaque page 1-to-1 to the left, progressively
+///   revealing the parent detail page behind it.
+/// - Releasing before the dismiss threshold springs smoothly back using
+///   [AppMotion.expressiveSpring]; releasing past threshold or flicking glides
+///   cleanly off-screen and invokes [onDismissed] with zero double animation.
+class InteractiveDetailDismissShell extends StatefulWidget {
+  final Widget child;
+  final Axis dismissAxis;
+  final VoidCallback onDismissed;
+  final ValueChanged<bool>? onDragActiveChanged;
+  final bool Function()? canStartDrag;
+
+  const InteractiveDetailDismissShell({
+    super.key,
+    required this.child,
+    required this.dismissAxis,
+    required this.onDismissed,
+    this.onDragActiveChanged,
+    this.canStartDrag,
+  });
+
+  @override
+  State<InteractiveDetailDismissShell> createState() =>
+      _InteractiveDetailDismissShellState();
+}
+
+class _InteractiveDetailDismissShellState
+    extends State<InteractiveDetailDismissShell>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _dragController;
+  final ValueNotifier<bool> _ignoreChildPointer = ValueNotifier<bool>(false);
+
+  bool _verticalScrollAtTop = true;
+  bool _horizontalScrollActive = false;
+
+  int? _activePointer;
+  Offset _startPos = Offset.zero;
+  Offset _lastPos = Offset.zero;
+  Duration _lastTime = Duration.zero;
+  double _velocityDismissPxPerSec = 0.0;
+  bool _isDragging = false;
+  bool _dragLockedOut = false;
+  bool _isCommittingDismiss = false;
+  Size _viewportSize = Size.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _dragController = AnimationController(
+      vsync: this,
+      value: 0.0,
+      lowerBound: 0.0,
+      upperBound: 1.0,
+    );
+  }
+
+  @override
+  void dispose() {
+    _dragController.dispose();
+    _ignoreChildPointer.dispose();
+    super.dispose();
+  }
+
+  void _setDragActive(bool active) {
+    if (_ignoreChildPointer.value != active) {
+      _ignoreChildPointer.value = active;
+    }
+    widget.onDragActiveChanged?.call(active);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (_isCommittingDismiss || _activePointer != null) return;
+    if (widget.canStartDrag != null && !widget.canStartDrag!()) return;
+    _activePointer = event.pointer;
+    _startPos = event.position;
+    _lastPos = event.position;
+    _lastTime = event.timeStamp;
+    _velocityDismissPxPerSec = 0.0;
+    _isDragging = false;
+    _dragLockedOut = false;
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (_isCommittingDismiss ||
+        _activePointer != event.pointer ||
+        _dragLockedOut) {
+      return;
+    }
+
+    final totalDx = event.position.dx - _startPos.dx;
+    final totalDy = event.position.dy - _startPos.dy;
+    final stepDx = event.position.dx - _lastPos.dx;
+    final stepDy = event.position.dy - _lastPos.dy;
+    final dtUs = (event.timeStamp - _lastTime).inMicroseconds;
+
+    _lastPos = event.position;
+    _lastTime = event.timeStamp;
+
+    final isHorizontal = widget.dismissAxis == Axis.horizontal;
+    final extent = isHorizontal ? _viewportSize.width : _viewportSize.height;
+    if (extent <= 0) return;
+
+    if (!_isDragging) {
+      if (isHorizontal) {
+        // Lock out if user is scrolling vertically, swiping right, or dragging
+        // an inner horizontal strip (e.g. GenrePage albums carousel).
+        if (_horizontalScrollActive || totalDx > 10.0 || totalDy.abs() > 14.0) {
+          _dragLockedOut = true;
+          return;
+        }
+        if (totalDx < -14.0 && totalDx.abs() > totalDy.abs() * 1.35) {
+          _isDragging = true;
+          _dragController.stop();
+          _setDragActive(true);
+          _dragController.value = ((-totalDx - 14.0) / extent).clamp(0.0, 1.0);
+        }
+      } else {
+        // Lock out if user is scrolling down into the list or swiping sideways.
+        if (!_verticalScrollAtTop || totalDy < -8.0 || totalDx.abs() > 14.0) {
+          _dragLockedOut = true;
+          return;
+        }
+        if (totalDy > 12.0 && totalDy > totalDx.abs() * 1.35) {
+          _isDragging = true;
+          _dragController.stop();
+          _setDragActive(true);
+          _dragController.value = ((totalDy - 12.0) / extent).clamp(0.0, 1.0);
+        }
+      }
+      return;
+    }
+
+    final dismissDelta = isHorizontal ? -stepDx : stepDy;
+    if (dtUs > 0) {
+      final instVelocity = dismissDelta / (dtUs / 1000000.0);
+      _velocityDismissPxPerSec =
+          _velocityDismissPxPerSec * 0.55 + instVelocity * 0.45;
+    }
+    _dragController.value =
+        (_dragController.value + dismissDelta / extent).clamp(0.0, 1.0);
+  }
+
+  void _finishDrag({required bool cancelled}) {
+    final wasDragging = _isDragging;
+    _activePointer = null;
+    _isDragging = false;
+    _dragLockedOut = false;
+
+    if (!wasDragging || _isCommittingDismiss) return;
+
+    final progress = _dragController.value;
+    final isHorizontal = widget.dismissAxis == Axis.horizontal;
+    final extent = isHorizontal ? _viewportSize.width : _viewportSize.height;
+    final shouldDismiss =
+        !cancelled && (progress > 0.24 || _velocityDismissPxPerSec > 460.0);
+
+    if (shouldDismiss) {
+      _isCommittingDismiss = true;
+      HapticFeedback.lightImpact();
+      final remainingMs = ((1.0 - progress) * 300).round().clamp(90, 300);
+      _dragController
+          .animateTo(
+            1.0,
+            duration: Duration(milliseconds: remainingMs),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+            if (!mounted) return;
+            _setDragActive(false);
+            widget.onDismissed();
+          });
+      return;
+    }
+
+    final normVelocity = extent > 0
+        ? (_velocityDismissPxPerSec / extent).clamp(-4.0, 4.0)
+        : 0.0;
+    _dragController
+        .animateWith(
+          SpringSimulation(
+            AppMotion.expressiveSpring,
+            progress,
+            0.0,
+            normVelocity,
+          ),
+        )
+        .whenComplete(() {
+          if (mounted && !_isDragging && _dragController.value <= 0.002) {
+            _dragController.value = 0.0;
+            _setDragActive(false);
+          }
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isHorizontal = widget.dismissAxis == Axis.horizontal;
+
+    final interactiveContent = NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.metrics.axis == Axis.vertical &&
+            notification.depth == 0) {
+          _verticalScrollAtTop = notification.metrics.pixels <= 0.5;
+        } else if (notification.metrics.axis == Axis.horizontal) {
+          if (notification is ScrollStartNotification) {
+            _horizontalScrollActive = true;
+          } else if (notification is ScrollEndNotification) {
+            _horizontalScrollActive = false;
+          }
+        }
+        return false;
+      },
+      child: NotificationListener<OverscrollIndicatorNotification>(
+        onNotification: (notification) {
+          if (!isHorizontal && _verticalScrollAtTop && notification.leading) {
+            notification.disallowIndicator();
+          }
+          return false;
+        },
+        child: ValueListenableBuilder<bool>(
+          valueListenable: _ignoreChildPointer,
+          child: widget.child,
+          builder: (context, ignoring, staticInner) {
+            return IgnorePointer(ignoring: ignoring, child: staticInner);
+          },
+        ),
+      ),
+    );
+
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _handlePointerDown,
+      onPointerMove: _handlePointerMove,
+      onPointerUp: (e) {
+        if (e.pointer == _activePointer) _finishDrag(cancelled: false);
+      },
+      onPointerCancel: (e) {
+        if (e.pointer == _activePointer) _finishDrag(cancelled: true);
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _viewportSize = constraints.biggest;
+          final w = constraints.maxWidth;
+          final h = constraints.maxHeight;
+          const shadowExtent = 44.0;
+
+          return AnimatedBuilder(
+            animation: _dragController,
+            child: RepaintBoundary(child: interactiveContent),
+            builder: (context, staticChild) {
+              final p = _dragController.value.clamp(0.0, 1.0);
+              if (p <= 0.0005) return staticChild!;
+
+              final edgeShadowAlpha = (1.0 - p).clamp(0.0, 1.0);
+              final nestedRightEdge = w * (1.0 - p);
+              final rootTopEdge = h * p;
+
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (edgeShadowAlpha > 0.01 &&
+                      (isHorizontal ? p > 0.005 : rootTopEdge > 1.0))
+                    Positioned(
+                      left: isHorizontal ? nestedRightEdge : 0.0,
+                      top: isHorizontal ? 0.0 : rootTopEdge - shadowExtent,
+                      width: isHorizontal ? shadowExtent : w,
+                      height: isHorizontal ? h : shadowExtent,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: isHorizontal
+                                  ? Alignment.centerLeft
+                                  : Alignment.topCenter,
+                              end: isHorizontal
+                                  ? Alignment.centerRight
+                                  : Alignment.bottomCenter,
+                              colors: isHorizontal
+                                  ? [
+                                      Colors.black.withValues(
+                                        alpha: 0.22 * edgeShadowAlpha,
+                                      ),
+                                      Colors.transparent,
+                                    ]
+                                  : [
+                                      Colors.transparent,
+                                      Colors.black.withValues(
+                                        alpha: 0.22 * edgeShadowAlpha,
+                                      ),
+                                    ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  FractionalTranslation(
+                    translation:
+                        isHorizontal ? Offset(-p, 0.0) : Offset(0.0, p),
+                    child: staticChild,
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }

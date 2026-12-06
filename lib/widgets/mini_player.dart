@@ -255,13 +255,26 @@ class _MiniPlayerTileState extends State<MiniPlayerTile>
       final bytes = await queryArtworkBytesCached(
         songId,
         size: kThumbArtworkSize,
-        quality: 80,
+        quality: 90,
       );
       if (!mounted) return;
       if (token != _artworkToken) return;
       if (songId != widget.song.id) return;
-      if (identical(_artworkBytes, bytes)) return;
-      setState(() => _artworkBytes = bytes);
+      if (!identical(_artworkBytes, bytes)) {
+        setState(() => _artworkBytes = bytes);
+      }
+      // Quietly pre-warm full-res artwork for the active playing song so
+      // opening Now Playing from MiniPlayer starts crisp at high-res immediately.
+      if (!hasCachedArtworkBytes(songId, size: kFullArtworkSize)) {
+        unawaited(
+          queryArtworkBytesCached(
+            songId,
+            size: kFullArtworkSize,
+            quality: 90,
+            isStillNeeded: () => mounted && widget.song.id == songId,
+          ),
+        );
+      }
     } catch (_) {
       // Keep existing artwork bytes if retrieval fails.
     }
@@ -418,7 +431,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile>
 
     final reduceBlur = SettingsService.instance.reduceBlur;
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-    final thumbCachePx = (52 * dpr).round();
+    final thumbCachePx = (52 * dpr * 1.25).round().clamp(160, 360);
 
     final Widget miniProgressBar = RepaintBoundary(
       child: ValueListenableBuilder<bool>(
@@ -633,7 +646,7 @@ class _MiniPlayerTileState extends State<MiniPlayerTile>
                                                       cacheHeight: thumbCachePx,
                                                       fit: BoxFit.cover,
                                                       gaplessPlayback: true,
-                                                      filterQuality: FilterQuality.low,
+                                                      filterQuality: FilterQuality.medium,
                                                     )
                                                   : Container(
                                                       width: 52,

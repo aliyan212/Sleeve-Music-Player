@@ -160,10 +160,6 @@ class NowPlayingHeader extends StatelessWidget {
                             const EqualizerPage(),
                           ),
                         );
-                      } else if (value == 'open_queue') {
-                        openQueue();
-                      } else if (value == 'toggle_lyrics') {
-                        onSetLyricsVisible(!showLyrics);
                       } else if (value == 'fullscreen_toggle') {
                         onSetFullscreenLandscape(!isFullscreenLandscape);
                       } else if (value == 'edit_tags') {
@@ -253,44 +249,6 @@ class NowPlayingHeader extends StatelessWidget {
                             ],
                           ),
                         ),
-                        if (!isFullscreenLandscape && !showQueueBtn)
-                          PopupMenuItem(
-                            value: 'open_queue',
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.queue_music_rounded,
-                                  size: 20,
-                                  color: menuIconColor,
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  'Queue',
-                                  style: TextStyle(color: menuTextColor),
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (!isFullscreenLandscape && !showLyricsBtn)
-                          PopupMenuItem(
-                            value: 'toggle_lyrics',
-                            child: Row(
-                              children: [
-                                Icon(
-                                  showLyrics
-                                      ? Icons.image_rounded
-                                      : Icons.lyrics_rounded,
-                                  size: 20,
-                                  color: menuIconColor,
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  showLyrics ? 'Show artwork' : 'Show lyrics',
-                                  style: TextStyle(color: menuTextColor),
-                                ),
-                              ],
-                            ),
-                          ),
                         PopupMenuItem(
                           value: 'fullscreen_toggle',
                           child: Row(

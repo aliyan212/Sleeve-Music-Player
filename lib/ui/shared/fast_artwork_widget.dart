@@ -7,10 +7,10 @@ import 'package:on_audio_query/on_audio_query.dart';
 import '../../data/services/caching_service.dart';
 import '../../services/local_audio_scanner.dart';
 
-/// Canonical artwork resolution tiers so all list tiles, mini-player, and
-/// palette computations share a single thumbnail cache entry instead of
-/// querying MediaStore at 200, 220, 300, 400, 500, and 900 separately.
-const int kThumbArtworkSize = 200;
+/// Canonical artwork resolution tiers so all list tiles, album grids, mini-player,
+/// and palette computations share a crisp thumbnail cache entry without
+/// querying MediaStore at 6+ different sizes.
+const int kThumbArtworkSize = 360;
 const int kFullArtworkSize = 720;
 
 const int _thumbnailCacheMax = 260;
@@ -426,6 +426,11 @@ class FastArtworkWidget extends StatefulWidget {
   final bool keepOldArtwork;
   final bool animateTransition;
 
+  /// When true, renders already-cached bytes synchronously without firing a
+  /// network/MediaStore fetch until this flips to false (keeps the widget tree
+  /// and `Image` state intact during route opening morphs with zero flash).
+  final bool deferFetch;
+
   const FastArtworkWidget({
     super.key,
     required this.id,
@@ -436,10 +441,11 @@ class FastArtworkWidget extends StatefulWidget {
     required this.height,
     required this.nullArtworkWidget,
     this.size = kThumbArtworkSize,
-    this.quality = 80,
+    this.quality = 90,
     this.artworkFit = BoxFit.cover,
     this.keepOldArtwork = true,
     this.animateTransition = true,
+    this.deferFetch = false,
   });
 
   @override
@@ -472,7 +478,9 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
         size: widget.size,
       );
     }
-    _fetchArtwork();
+    if (!widget.deferFetch) {
+      _fetchArtwork();
+    }
   }
 
   @override
@@ -492,7 +500,9 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
     )) {
       return;
     }
-    _fetchArtwork();
+    if (!widget.deferFetch) {
+      _fetchArtwork();
+    }
   }
 
   @override
@@ -506,6 +516,10 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
       if (!widget.keepOldArtwork) {
         setState(() => _bytes = null);
       }
+      if (!widget.deferFetch) {
+        _fetchArtwork();
+      }
+    } else if (oldWidget.deferFetch && !widget.deferFetch) {
       _fetchArtwork();
     }
   }
@@ -598,22 +612,31 @@ class _FastArtworkWidgetState extends State<FastArtworkWidget> {
     final Widget currentWidget;
     if (_bytes != null && _bytes!.isNotEmpty) {
       final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-      // Decode at exact 1.0x device pixel ratio (instead of 1.5x oversampling)
-      // to cut GPU texture upload & RAM usage by >55% on Helio G devices.
-      final targetCacheWidth = (widget.width * dpr).round();
-      final targetCacheHeight = (widget.height * dpr).round();
       final isThumb = canonicalArtworkSize(widget.size) <= kThumbArtworkSize;
+      // Decode crisply at device pixel density (with a sharp floor for small
+      // tiles and hardware-mipmapped FilterQuality.medium to prevent aliasing).
+      final oversample = widget.width <= 80 ? 1.25 : 1.0;
+      final rawW = (widget.width * dpr * oversample).round();
+      final rawH = (widget.height * dpr * oversample).round();
+      final minPx = isThumb ? 200 : 512;
+      final maxPx = isThumb ? 480 : 1080;
+      final targetCacheWidth = rawW > 0 ? rawW.clamp(minPx, maxPx) : null;
+      final targetCacheHeight = rawH > 0 ? rawH.clamp(minPx, maxPx) : null;
 
+      // IMPORTANT: Use a stable key per media item (NOT identityHashCode(_bytes))
+      // so upgrading from low-res thumbnail bytes to full-res bytes updates the
+      // EXISTING Image State and preserves `gaplessPlayback: true` with ZERO
+      // split-second blank flash!
       currentWidget = Image.memory(
         _bytes!,
-        key: ValueKey<int>(identityHashCode(_bytes)),
+        key: ValueKey<String>('artwork_${widget.type.name}_${widget.id}'),
         width: widget.width,
         height: widget.height,
-        cacheWidth: targetCacheWidth > 0 ? targetCacheWidth : null,
-        cacheHeight: targetCacheHeight > 0 ? targetCacheHeight : null,
+        cacheWidth: targetCacheWidth,
+        cacheHeight: targetCacheHeight,
         fit: widget.artworkFit,
         gaplessPlayback: true,
-        filterQuality: isThumb ? FilterQuality.low : FilterQuality.medium,
+        filterQuality: FilterQuality.medium,
         errorBuilder: (_, _, _) => widget.nullArtworkWidget,
       );
     } else {

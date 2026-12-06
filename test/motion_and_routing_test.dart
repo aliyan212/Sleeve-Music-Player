@@ -454,12 +454,121 @@ void main() {
       expect(find.byIcon(Icons.queue_music_rounded), findsNothing);
       expect(find.byIcon(Icons.lyrics_rounded), findsNothing);
 
-      // Opening 3-dot menu reveals Audio Enhancements + fallback Queue & Lyrics
+      // Opening 3-dot menu reveals Audio Enhancements and does NOT duplicate Queue/Lyrics
       await tester.tap(find.byIcon(Icons.more_vert_rounded));
       await tester.pumpAndSettle();
       expect(find.text('Audio Enhancements'), findsOneWidget);
-      expect(find.text('Queue'), findsOneWidget);
-      expect(find.text('Show lyrics'), findsOneWidget);
+      expect(find.text('Queue'), findsNothing);
+      expect(find.text('Show lyrics'), findsNothing);
+    });
+
+    testWidgets('buildExpressiveDetailTransition slides nested album close to the left', (tester) async {
+      final primary = const AlwaysStoppedAnimation<double>(1.0);
+      final secondary = const AlwaysStoppedAnimation<double>(0.5);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => AppMotion.buildExpressiveDetailTransition(
+                context: context,
+                child: const Text('Nested Album Page'),
+                primaryAnimation: primary,
+                secondaryAnimation: secondary,
+                isNested: true,
+                isReverse: true,
+                isTabSwitchExit: false,
+                origin: null,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final trans = tester.widget<FractionalTranslation>(
+        find
+            .ancestor(
+              of: find.text('Nested Album Page'),
+              matching: find.byType(FractionalTranslation),
+            )
+            .first,
+      );
+      expect(trans.translation.dx, lessThan(0.0));
+      expect(trans.translation.dy, 0.0);
+    });
+
+    testWidgets('InteractiveDetailDismissShell supports 1-to-1 vertical drag cancel & dismiss', (tester) async {
+      var dismissed = false;
+      var dragActive = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: InteractiveDetailDismissShell(
+              dismissAxis: Axis.vertical,
+              onDragActiveChanged: (v) => dragActive = v,
+              onDismissed: () => dismissed = true,
+              child: const ColoredBox(
+                color: Colors.black,
+                child: Center(child: Text('Playlist Detail')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Small drag down (below threshold) -> springs back, does not dismiss
+      final gesture1 = await tester.startGesture(const Offset(200, 120));
+      await gesture1.moveBy(const Offset(0, 60));
+      await tester.pump();
+      expect(dragActive, isTrue);
+      await gesture1.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, isFalse);
+      expect(dragActive, isFalse);
+
+      // Large drag down (past 24% threshold) -> glides off and invokes onDismissed
+      final gesture2 = await tester.startGesture(const Offset(200, 100));
+      await gesture2.moveBy(const Offset(0, 260));
+      await tester.pump();
+      await gesture2.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, isTrue);
+    });
+
+    testWidgets('InteractiveDetailDismissShell supports 1-to-1 horizontal left swipe dismiss for nested pages', (tester) async {
+      var dismissed = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: InteractiveDetailDismissShell(
+              dismissAxis: Axis.horizontal,
+              onDismissed: () => dismissed = true,
+              child: const ColoredBox(
+                color: Colors.black,
+                child: Center(child: Text('Nested Album Detail')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Swipe right must NOT dismiss nested detail
+      final rightSwipe = await tester.startGesture(const Offset(100, 200));
+      await rightSwipe.moveBy(const Offset(260, 0));
+      await tester.pump();
+      await rightSwipe.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, isFalse);
+
+      // Swipe left past threshold glides off left and dismisses
+      final leftSwipe = await tester.startGesture(const Offset(360, 200));
+      await leftSwipe.moveBy(const Offset(-280, 0));
+      await tester.pump();
+      await leftSwipe.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, isTrue);
     });
   });
 }

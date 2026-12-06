@@ -230,7 +230,7 @@ class _AlbumsTabState extends State<AlbumsTab> {
                                           width: 170,
                                           height: 170,
                                           size: kThumbArtworkSize,
-                                          quality: 80,
+                                          quality: 90,
                                           animateTransition: false,
                                           nullArtworkWidget: Container(
                                             color: cs.surfaceContainerHighest,

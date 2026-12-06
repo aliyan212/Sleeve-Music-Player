@@ -225,7 +225,7 @@ class UniversalSongTile extends StatelessWidget {
         fallbackId: safeFallbackAlbumId,
         fallbackType: safeFallbackAlbumId != null ? ArtworkType.ALBUM : null,
         size: kThumbArtworkSize,
-        quality: 80,
+        quality: 90,
         animateTransition: false,
         width: artworkSize,
         height: artworkSize,

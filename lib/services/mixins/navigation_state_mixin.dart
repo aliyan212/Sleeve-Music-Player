@@ -30,6 +30,7 @@ enum DetailTransitionKind {
   nestedPop,
   detailToRoot,
   tabSwitchExit,
+  interactiveDismissed,
 }
 
 /// Represents a single detail screen hosted inside the persistent [MyHomePage] shell.
@@ -92,6 +93,8 @@ mixin NavigationStateMixin on ChangeNotifier {
   DetailTransitionKind get lastDetailTransition => _lastDetailTransition;
   DetailRouteEntry? get currentDetailEntry =>
       _detailStack.isNotEmpty ? _detailStack.last : null;
+  DetailRouteEntry? get previousDetailEntry =>
+      _detailStack.length >= 2 ? _detailStack[_detailStack.length - 2] : null;
 
   /// Card origin rect for the currently animating detail push or pop.
   DetailMorphOrigin? get activeDetailMorphOrigin {
@@ -100,7 +103,10 @@ mixin NavigationStateMixin on ChangeNotifier {
         currentDetailEntry?.morphOrigin,
       DetailTransitionKind.detailToRoot || DetailTransitionKind.nestedPop =>
         _lastPoppedMorphOrigin,
-      DetailTransitionKind.tabSwitchExit || DetailTransitionKind.none => null,
+      DetailTransitionKind.tabSwitchExit ||
+      DetailTransitionKind.interactiveDismissed ||
+      DetailTransitionKind.none =>
+        null,
     };
   }
 
@@ -172,7 +178,7 @@ mixin NavigationStateMixin on ChangeNotifier {
     notifyListeners();
   }
 
-  bool popDetail() {
+  bool popDetail({bool interactive = false}) {
     if (_detailStack.isEmpty) return false;
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod('TextInput.hide');
@@ -180,10 +186,12 @@ mixin NavigationStateMixin on ChangeNotifier {
       detailSelectionDock.value = null;
     }
     final popped = _detailStack.removeLast();
-    _lastPoppedMorphOrigin = popped.morphOrigin;
-    _lastDetailTransition = _detailStack.isEmpty
-        ? DetailTransitionKind.detailToRoot
-        : DetailTransitionKind.nestedPop;
+    _lastPoppedMorphOrigin = interactive ? null : popped.morphOrigin;
+    _lastDetailTransition = interactive
+        ? DetailTransitionKind.interactiveDismissed
+        : (_detailStack.isEmpty
+              ? DetailTransitionKind.detailToRoot
+              : DetailTransitionKind.nestedPop);
     notifyListeners();
     return true;
   }

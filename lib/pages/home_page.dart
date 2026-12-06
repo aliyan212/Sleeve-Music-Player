@@ -32,6 +32,7 @@ class _MyHomePageState extends State<MyHomePage>
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<bool> _showSearchInAppBar = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _isVerticalDragActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _isInteractiveDetailDragging = ValueNotifier<bool>(false);
   Offset? _pointerDownPos;
   late final PageController _pageController;
   late final AnimationController _tabJumpFadeController;
@@ -66,6 +67,7 @@ class _MyHomePageState extends State<MyHomePage>
     _scrollController.dispose();
     _showSearchInAppBar.dispose();
     _isVerticalDragActive.dispose();
+    _isInteractiveDetailDragging.dispose();
     super.dispose();
   }
 
@@ -427,6 +429,21 @@ class _MyHomePageState extends State<MyHomePage>
                         ),
                       ),
                     ),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _isInteractiveDetailDragging,
+                      builder: (context, isDragging, _) {
+                        final prev = _appState.previousDetailEntry;
+                        if (!isDragging || prev == null) {
+                          return const SizedBox.shrink();
+                        }
+                        return IgnorePointer(
+                          child: ColoredBox(
+                            color: Theme.of(context).colorScheme.surface,
+                            child: prev.content,
+                          ),
+                        );
+                      },
+                    ),
                     Builder(
                       builder: (context) {
                         final kind = _appState.lastDetailTransition;
@@ -434,25 +451,33 @@ class _MyHomePageState extends State<MyHomePage>
                             kind == DetailTransitionKind.nestedPop;
                         final isTabSwitchExit =
                             kind == DetailTransitionKind.tabSwitchExit;
+                        final isInteractiveDismiss =
+                            kind == DetailTransitionKind.interactiveDismissed;
                         final isReverse = kind == DetailTransitionKind.nestedPop ||
                             kind == DetailTransitionKind.detailToRoot ||
                             isTabSwitchExit ||
+                            isInteractiveDismiss ||
                             !_appState.hasDetailPages;
                         final origin = _appState.activeDetailMorphOrigin;
                         final cs = Theme.of(context).colorScheme;
+                        final entry = _appState.currentDetailEntry;
+                        final depth = _appState.detailDepth;
 
                         return PageTransitionSwitcher(
                           reverse: isReverse,
-                          duration: isTabSwitchExit
-                              ? AppMotion.fast
-                              : (isReverse
-                                  ? AppMotion.detailClose
-                                  : AppMotion.detailOpen),
+                          duration: isInteractiveDismiss
+                              ? Duration.zero
+                              : (isTabSwitchExit
+                                  ? AppMotion.fast
+                                  : (isReverse
+                                      ? AppMotion.detailClose
+                                      : AppMotion.detailOpen)),
                           transitionBuilder: (
                             Widget child,
                             Animation<double> primaryAnimation,
                             Animation<double> secondaryAnimation,
                           ) {
+                            if (isInteractiveDismiss) return child;
                             return AppMotion.buildExpressiveDetailTransition(
                               context: context,
                               child: child,
@@ -464,14 +489,34 @@ class _MyHomePageState extends State<MyHomePage>
                               origin: origin,
                             );
                           },
-                          child: _appState.currentDetailEntry != null
+                          child: entry != null
                               ? KeyedSubtree(
                                   key: ValueKey<String>(
-                                    '${_appState.currentDetailEntry!.id}_${_appState.detailDepth}',
+                                    '${entry.id}_$depth',
                                   ),
-                                  child: ColoredBox(
-                                    color: cs.surface,
-                                    child: _appState.currentDetailEntry!.content,
+                                  child: InteractiveDetailDismissShell(
+                                    dismissAxis: depth > 1
+                                        ? Axis.horizontal
+                                        : Axis.vertical,
+                                    canStartDrag: () =>
+                                        !_appState.isSelectionMode &&
+                                        _appState.detailSelectionDock.value ==
+                                            null,
+                                    onDragActiveChanged: (active) {
+                                      if (_isInteractiveDetailDragging.value !=
+                                          active) {
+                                        _isInteractiveDetailDragging.value =
+                                            active;
+                                      }
+                                    },
+                                    onDismissed: () {
+                                      _isInteractiveDetailDragging.value = false;
+                                      _appState.popDetail(interactive: true);
+                                    },
+                                    child: ColoredBox(
+                                      color: cs.surface,
+                                      child: entry.content,
+                                    ),
                                   ),
                                 )
                               : const SizedBox.shrink(

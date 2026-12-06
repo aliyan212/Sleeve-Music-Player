@@ -64,7 +64,7 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
   Widget _buildArtworkPageView({
     required double side,
   }) {
-    if (deferArtworkLoad) {
+    if (sequence.isEmpty) {
       final bytes = cachedArtworkBytes;
       if (bytes != null && bytes.isNotEmpty) {
         return ClipRRect(
@@ -74,16 +74,11 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
             width: side,
             height: side,
             fit: BoxFit.cover,
-            cacheWidth: 512,
             gaplessPlayback: true,
             filterQuality: FilterQuality.medium,
           ),
         );
       }
-      return _buildNowPlayingArtwork(side: side);
-    }
-
-    if (sequence.isEmpty) {
       return _buildNowPlayingArtwork(side: side);
     }
 
@@ -124,6 +119,10 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
           return _buildNowPlayingArtwork(side: side);
         }
 
+        // Keep PageView + FastArtworkWidget mounted throughout the opening
+        // morph (with `deferFetch: deferArtworkLoad`) so transitioning from
+        // opening to settled NEVER unmounts/rebuilds the Image state and
+        // upgrading low-res -> high-res is 100% gapless with zero flash.
         final artworkWidget = FastArtworkWidget(
           id: songId,
           type: ArtworkType.AUDIO,
@@ -133,6 +132,7 @@ class NowPlayingArtworkCarousel extends StatelessWidget {
           height: side,
           keepOldArtwork: true,
           animateTransition: false,
+          deferFetch: deferArtworkLoad,
           nullArtworkWidget: Container(
             width: side,
             height: side,
